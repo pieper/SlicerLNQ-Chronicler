@@ -233,8 +233,11 @@ cross-site forms, and the command line. The browser test covers:
   (design/README.md). Non-admins can't delete.
 - **CouchDB restart:** proxy-auth handlers take effect only after a restart (tested: a live
   config change is not picked up), hence the restart in `couch`.
-- **Browser cache:** Tagwa's browser keeps only the current and next case's CT (~190 MB each);
-  older ones are dropped.
+- **Browser cache:** while a case is open, the next one in the worklist is downloaded and
+  prepared in the background (a Web Worker: CT as half floats, model codes as sparse arrays) into
+  Cache Storage, so "Save & next" opens it in ~2 s instead of downloading and decoding (~13 s on
+  a fast link, minutes on a slow one). Only the current and next case are kept (~0.4 GB each);
+  the prefetch is skipped when the browser has less than ~1.2 GB of storage quota free.
 - **WebGPU required:** current Chrome or Edge, or Safari 26.
 - **No two-factor:** a password alone signs in. Fine for open data with two accounts and lock-outs;
   TOTP or passkeys could be added to lnq-auth later.
