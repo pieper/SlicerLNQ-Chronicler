@@ -27,3 +27,6 @@ __pycache__/
 
 # Preserved server logs (contain IPs / auth records) — keep local
 forensics-*/
+
+# lnq-auth allowlist (user names + roles); template: ops/lnq-auth/users.example.json
+lnq-auth-users.json

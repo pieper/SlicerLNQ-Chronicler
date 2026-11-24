@@ -1,0 +1,27 @@
+{
+ "$comment": "Template for /etc/lnq-auth/lnq-auth.json (mode 0600, owner lnq-auth). ops/lnq-auth/deploy.sh fills the secrets: couch_proxy_secret from CouchDB's [chttpd_auth] secret, cookie_secret kept from the server (generated the first time), Google's from chronicle.conf if set (optional; empty = password sign-in only). Passwords are stored in password_file, which only the service writes.",
+ "listen": "127.0.0.1:8789",
+ "public_url": "https://lnq-chronicle.isomics.dev",
+ "google": {
+  "client_id": "FROM chronicle.conf GOOGLE_CLIENT_ID",
+  "client_secret": "FROM chronicle.conf GOOGLE_CLIENT_SECRET"
+ },
+ "cookie_secret": "GENERATED",
+ "couch_proxy_secret": "FROM CouchDB [chttpd_auth] secret",
+ "users_file": "/etc/lnq-auth/users.json",
+ "password_login": true,
+ "password_file": "/var/lib/lnq-auth/passwords.json",
+ "invite_hours": 72,
+ "session_days": 7,
+ "cookie_secure": true,
+ "apps": {
+  "/annotate/": {
+   "db": "lnq", "title": "LNQ Annotate", "home": "/annotate/",
+   "read_roles": ["lnq-annotator", "lnq-viewer"], "write_roles": ["lnq-annotator"]
+  },
+  "/annotate-dev/": {
+   "db": "lnq-dev", "title": "LNQ Annotate (practice)", "home": "/annotate-dev/",
+   "read_roles": ["lnq-dev-annotator", "lnq-dev-viewer"], "write_roles": ["lnq-dev-annotator"]
+  }
+ }
+}

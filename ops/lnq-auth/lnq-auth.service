@@ -1,0 +1,38 @@
+[Unit]
+Description=LNQ sign-in (password or Google -> CouchDB proxy auth) for Caddy forward_auth
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lnq-auth
+Group=lnq-auth
+Environment=LNQ_AUTH_CONF=/etc/lnq-auth/lnq-auth.json
+# -I: stdlib only, no user site-packages, nothing imported from the working directory
+ExecStart=/usr/bin/python3 -I /opt/lnq-auth/lnq_auth.py
+Restart=on-failure
+RestartSec=2
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+CapabilityBoundingSet=
+ReadOnlyPaths=/etc/lnq-auth
+# passwords.json lives here (created by systemd, owned by lnq-auth, writable despite ProtectSystem)
+StateDirectory=lnq-auth
+StateDirectoryMode=0700
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

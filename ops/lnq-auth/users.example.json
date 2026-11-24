@@ -1,0 +1,7 @@
+{
+ "$comment": "Copy to SlicerLNQ-Chronicler/lnq-auth-users.json (gitignored); ops/lnq-auth/deploy.sh users installs it as /etc/lnq-auth/users.json. lnq-auth re-reads it on change: adding or removing someone needs no restart. Each person then sets their own password from a one-time link (ops/lnq-auth/deploy.sh invite <user>). Roles: lnq-annotator writes production (lnq), lnq-viewer reads it; lnq-dev-annotator writes the practice db (lnq-dev). Roles starting with _ are ignored. \"email\" is optional and only used if Google sign-in is switched on.",
+ "users": [
+  {"user": "idris", "name": "Tagwa Idris", "roles": ["lnq-annotator", "lnq-dev-annotator"]},
+  {"user": "pieper", "name": "Steve Pieper", "roles": ["lnq-viewer", "lnq-dev-annotator"]}
+ ]
+}

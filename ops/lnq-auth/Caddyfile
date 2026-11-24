@@ -1,0 +1,102 @@
+# lnq-chronicle Caddyfile with LNQ Annotate behind sign-in (lnq-auth: password, optionally Google).
+#
+# Replaces /etc/caddy/Caddyfile from ops/cloud-init/chronicle.yml.tmpl. Everything that worked
+# before works the same: /dicomweb/*, and the rest proxied to CouchDB, where LNQStudio,
+# trainers and scripts keep authenticating as admin.
+# New routes:
+#   /auth/*                 lnq-auth (sign-in page and forms, invite links; /auth/check is internal only)
+#   /annotate/*             LNQ Annotate on db lnq      (role lnq-annotator writes, lnq-viewer reads)
+#   /annotate-dev/*         LNQ Annotate on db lnq-dev  (practice: lnq-dev-annotator)
+# Every /annotate*/ request passes forward_auth first: no session -> sign-in or 401, and the
+# signed-in user's CouchDB identity is attached for couch/ requests.
+#
+# Paths and the site address are environment placeholders with the production values as
+# defaults, so this file deploys as-is and also runs locally for tests (ops/lnq-auth/e2e/).
+{
+	email pieper@isomics.com
+}
+
+# One annotate app: args[0] = URL prefix (annotate | annotate-dev), args[1] = CouchDB database.
+(lnq_app) {
+	redir /{args[0]} /{args[0]}/lnq-annotate-worklist.html
+	redir /{args[0]}/ /{args[0]}/lnq-annotate-worklist.html
+	handle /{args[0]}/* {
+		forward_auth {$LNQ_AUTH:127.0.0.1:8789} {
+			uri /auth/check
+			copy_headers X-Auth-CouchDB-UserName X-Auth-CouchDB-Roles X-Auth-CouchDB-Token
+		}
+		# The CT and nothing else from the data tree: the NIH masks (<case>.nrrd) sit next to it.
+		@ct path_regexp ^/{args[0]}/data/ct_lymph_nodes/nrrd/(MED|ABD)_LYMPH_[0-9]{3}_0000\.nrrd$
+		handle @ct {
+			uri strip_prefix /{args[0]}/data
+			root * {$LNQ_CT_ROOT:/media/share/LNQ-data/idc}
+			header Cache-Control "private, max-age=3600"
+			file_server
+		}
+		handle /{args[0]}/data/* {
+			respond 404
+		}
+		handle_path /{args[0]}/payloads/* {
+			root * {$LNQ_PAYLOADS:/media/share/LNQ-data/web-payloads}
+			header Cache-Control "private, max-age=3600"
+			file_server
+		}
+		# Only documents, their attachments and _all_docs (lnq-auth refuses anything else).
+		handle_path /{args[0]}/couch/* {
+			rewrite * /{args[1]}{uri}
+			reverse_proxy {$LNQ_COUCH:127.0.0.1:5984}
+		}
+		handle /{args[0]}/config.json {
+			root * {$LNQ_APP_ROOT:/srv/lnq-annotate}/config/{args[0]}
+			rewrite * /config.json
+			header Cache-Control no-store
+			file_server
+		}
+		handle_path /{args[0]}/* {
+			root * {$LNQ_APP_ROOT:/srv/lnq-annotate}/app
+			header Cache-Control no-cache
+			file_server
+		}
+	}
+}
+
+{$LNQ_SITE:lnq-chronicle.isomics.dev} {
+	encode gzip
+
+	# CouchDB identity headers come ONLY from lnq-auth (forward_auth, inside the app routes).
+	# Strip any a client sends, on every route: CouchDB trusts the roles header as given.
+	request_header -X-Auth-CouchDB-UserName
+	request_header -X-Auth-CouchDB-Roles
+	request_header -X-Auth-CouchDB-Token
+
+	handle /health {
+		respond "ok" 200
+	}
+
+	# forward_auth reaches lnq-auth directly; browsers never call /auth/check themselves.
+	handle /auth/check {
+		respond 404
+	}
+	handle /auth/* {
+		reverse_proxy {$LNQ_AUTH:127.0.0.1:8789}
+	}
+
+	import lnq_app annotate lnq
+	import lnq_app annotate-dev lnq-dev
+
+	handle_path /dicomweb/* {
+		reverse_proxy {$LNQ_DICOMWEB:127.0.0.1:5985}
+	}
+
+	handle {
+		reverse_proxy {$LNQ_COUCH:127.0.0.1:5984}
+	}
+
+	log {
+		output file {$LNQ_ACCESS_LOG:/var/log/caddy/access.log} {
+			roll_size 10mb
+			roll_keep 5
+		}
+		format json
+	}
+}
