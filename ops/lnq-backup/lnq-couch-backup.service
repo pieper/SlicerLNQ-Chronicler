@@ -1,0 +1,31 @@
+[Unit]
+Description=LNQ Chronicle: back up CouchDB to the CephFS share (see /opt/lnq-backup/README.md)
+After=network-online.target couchdb.service
+Wants=network-online.target
+RequiresMountsFor=/media/share/LNQ-data
+
+[Service]
+Type=oneshot
+User=lnq-backup
+Group=lnq-backup
+ExecStart=/usr/bin/python3 -I /opt/lnq-backup/lnq_couch_backup.py --conf /etc/lnq-ops/couch-admin.conf --dest /media/share/LNQ-data/backups/couchdb
+# refresh the health document right away so LNQ Studio shows the new backup
+ExecStartPost=/usr/bin/python3 -I /opt/lnq-backup/lnq_health.py --conf /etc/lnq-ops/couch-admin.conf --dest /media/share/LNQ-data/backups/couchdb
+StateDirectory=lnq-health
+UMask=0027
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h
+ProtectSystem=strict
+# "-": if the share is missing, the script reports a clear error instead of a 226/NAMESPACE
+ReadWritePaths=-/media/share/LNQ-data/backups
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

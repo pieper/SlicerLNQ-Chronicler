@@ -1,0 +1,25 @@
+[Unit]
+Description=LNQ Chronicle: write box health (disk, backups, updates) to lnq-ops/health:chronicle
+After=network-online.target couchdb.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=lnq-backup
+Group=lnq-backup
+ExecStart=/usr/bin/python3 -I /opt/lnq-backup/lnq_health.py --conf /etc/lnq-ops/couch-admin.conf --dest /media/share/LNQ-data/backups/couchdb
+StateDirectory=lnq-health
+UMask=0027
+Nice=10
+TimeoutStartSec=5min
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
