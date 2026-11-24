@@ -67,13 +67,23 @@ cmd_create() {
   local userdata
   userdata=$(mktemp)
 
+  # The production Caddyfile (ops/lnq-auth/Caddyfile) with this site's domain and email as its
+  # defaults; cloud-init decodes it into /etc/caddy/Caddyfile.
+  local caddyfile
+  caddyfile=$(sed -e "s/lnq-chronicle\.isomics\.dev/$DOMAIN_NAME/g" -e "s/pieper@isomics\.com/$LETSENCRYPT_EMAIL/g" ops/lnq-auth/Caddyfile)
+  if ! grep -qF "{\$LNQ_SITE:$DOMAIN_NAME}" <<<"$caddyfile" || ! grep -qF "email $LETSENCRYPT_EMAIL" <<<"$caddyfile"; then
+    echo "ops/lnq-auth/Caddyfile: could not set the site address / email (did its defaults change?)" >&2
+    exit 1
+  fi
+
   # envsubst with a whitelist — only these names are substituted; other
   # $VAR uses inside the cloud-init heredocs are left alone.
   DOMAIN_NAME="$DOMAIN_NAME" \
   LETSENCRYPT_EMAIL="$LETSENCRYPT_EMAIL" \
   COUCHDB_ADMIN_PASSWORD="$COUCHDB_ADMIN_PASSWORD" \
   DICOMWEB_REF="$DICOMWEB_REF" \
-    envsubst '${DOMAIN_NAME} ${LETSENCRYPT_EMAIL} ${COUCHDB_ADMIN_PASSWORD} ${DICOMWEB_REF}' \
+  LNQ_CADDYFILE_B64="$(printf '%s\n' "$caddyfile" | base64 | tr -d '\n')" \
+    envsubst '${DOMAIN_NAME} ${LETSENCRYPT_EMAIL} ${COUCHDB_ADMIN_PASSWORD} ${DICOMWEB_REF} ${LNQ_CADDYFILE_B64}' \
     < ops/cloud-init/chronicle.yml.tmpl \
     > "$userdata"
 

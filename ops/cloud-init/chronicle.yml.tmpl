@@ -4,7 +4,13 @@
 #
 # Variables substituted by bin/chronicle.sh via envsubst (limited list):
 #   ${DOMAIN_NAME}, ${LETSENCRYPT_EMAIL}, ${COUCHDB_ADMIN_PASSWORD},
-#   ${DICOMWEB_REF}
+#   ${DICOMWEB_REF}, ${LNQ_CADDYFILE_B64} (ops/lnq-auth/Caddyfile, rendered)
+#
+# After cloud-init finishes, LNQ Annotate, sign-in and backups are installed from the Mac
+# (docs/lnq-annotate-deploy.md):
+#   ops/lnq-auth/deploy.sh backup; ops/lnq-auth/deploy.sh auth; ops/lnq-auth/deploy.sh couch
+#   (restore lnq / lnq-dev from the CephFS backups if this is a rebuild), then
+#   ops/lnq-auth/deploy.sh app; ops/lnq-auth/deploy.sh verify
 #
 # Other shell substitutions inside heredocs are escaped as $$VAR (templatefile-
 # style) — envsubst leaves them alone.
@@ -74,28 +80,20 @@ runcmd:
   - apt-get update
   - DEBIAN_FRONTEND=noninteractive apt-get install -y couchdb
 
-  # CouchDB config overlay (CORS for browser clients).
+  # CouchDB config overlay. CouchDB 3 reads /opt/couchdb/etc/local.d (/etc/couchdb is no
+  # longer used; an overlay written there was silently ignored until 2026-11). No CORS: every
+  # browser client is same-origin through Caddy, as on the running box. Proxy authentication for
+  # LNQ Annotate is switched on later by ops/lnq-auth/deploy.sh couch.
   # bind_address stays 127.0.0.1 — Caddy proxies from same host.
   - |
-    cat > /etc/couchdb/local.d/10-lnq.ini <<'EOF'
-    [couchdb]
-    single_node = true
-
+    install -d -o couchdb -g couchdb /opt/couchdb/etc/local.d
+    cat > /opt/couchdb/etc/local.d/10-lnq.ini <<'EOF'
     [chttpd]
     bind_address = 127.0.0.1
     port = 5984
-
-    [httpd]
-    enable_cors = true
-
-    [cors]
-    origins = *
-    credentials = true
-    methods = GET,POST,PUT,DELETE,OPTIONS
-    headers = accept,authorization,content-type,origin,referer
     EOF
-  - chown couchdb:couchdb /etc/couchdb/local.d/10-lnq.ini
-  - chmod 0640 /etc/couchdb/local.d/10-lnq.ini
+  - chown couchdb:couchdb /opt/couchdb/etc/local.d/10-lnq.ini
+  - chmod 0640 /opt/couchdb/etc/local.d/10-lnq.ini
   - systemctl restart couchdb
 
   # --- Node 20 from NodeSource ---------------------------------------
@@ -121,34 +119,12 @@ runcmd:
 
   # Write our Caddyfile AFTER install (avoids dpkg conffile prompt that
   # otherwise aborts the postinst and leaves caddy with no user/binary).
-  - |
-    cat > /etc/caddy/Caddyfile <<'CADDYEOF'
-    {
-      email ${LETSENCRYPT_EMAIL}
-    }
-
-    ${DOMAIN_NAME} {
-      encode gzip
-
-      respond /health 200 {
-        body "ok"
-      }
-
-      handle_path /dicomweb/* {
-        reverse_proxy 127.0.0.1:5985
-      }
-
-      reverse_proxy 127.0.0.1:5984
-
-      log {
-        output file /var/log/caddy/access.log {
-          roll_size 10mb
-          roll_keep 5
-        }
-        format json
-      }
-    }
-    CADDYEOF
+  # It is ops/lnq-auth/Caddyfile itself (bin/chronicle.sh base64-embeds it with this site's
+  # domain and email), so the box and the repo cannot drift apart. Until ops/lnq-auth/deploy.sh
+  # has installed lnq-auth, the /auth/ and /annotate*/ routes fail closed (502); /health,
+  # /dicomweb/ and the admin CouchDB route work from the start.
+  - echo '${LNQ_CADDYFILE_B64}' | base64 -d > /etc/caddy/Caddyfile
+  - caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
   # Caddy package postinst pre-creates /var/log/caddy/access.log as root,
   # which then EACCES's caddy. Fix ownership recursively.
