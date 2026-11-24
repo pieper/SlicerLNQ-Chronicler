@@ -15,6 +15,24 @@
     return;
   }
 
+  // People signed in through lnq-auth (CouchDB proxy authentication) are non-admins. They
+  // may only CREATE Annotation and Blob documents, and only with the writer role for this
+  // database: '<db>-annotator' (lnq-annotator for lnq, lnq-dev-annotator for lnq-dev). A
+  // viewer role reads but never writes. These are 403s (reject), not 401s: a 401 tells the
+  // web app the session expired and sends the user to sign in again.
+  // Admin tools (LNQStudio, trainers, import scripts) are unaffected by this block.
+  if (!isAdmin) {
+    var writerRole = (userCtx && userCtx.db ? userCtx.db : '') + '-annotator';
+    if (!userCtx || !userCtx.roles || userCtx.roles.indexOf(writerRole) === -1) {
+      reject('writing to ' + (userCtx && userCtx.db) + ' needs the ' + writerRole + ' role');
+    }
+    if (newDoc._deleted) reject('documents cannot be deleted');
+    if (newDoc.type !== 'Annotation' && newDoc.type !== 'Blob') {
+      reject('annotators may write only Annotation and Blob documents');
+    }
+    if (oldDoc) reject('annotators may only create documents; save a new version instead');
+  }
+
   // Untyped documents pass through. Typed documents follow the discipline below.
   if (!newDoc.type) return;
 

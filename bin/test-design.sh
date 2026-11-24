@@ -17,7 +17,13 @@ source "$CONFIG_FILE"
 : "${DOMAIN_NAME:?}" "${COUCHDB_ADMIN_PASSWORD:?}"
 command -v jq >/dev/null || { echo "jq is required" >&2; exit 1; }
 
-BASE="https://admin:${COUCHDB_ADMIN_PASSWORD}@${DOMAIN_NAME}"
+# COUCH_URL (optional, e.g. http://127.0.0.1:5995) points at another CouchDB, such as a local
+# throwaway one for tests; otherwise https://$DOMAIN_NAME.
+if [ -n "${COUCH_URL:-}" ]; then
+  BASE="${COUCH_URL%%://*}://admin:${COUCHDB_ADMIN_PASSWORD}@${COUCH_URL#*://}"
+else
+  BASE="https://admin:${COUCHDB_ADMIN_PASSWORD}@${DOMAIN_NAME}"
+fi
 DB="lnq-validator-test-$$"
 
 cleanup() {
@@ -168,6 +174,63 @@ expect_reject "$(jq -n --arg now "$(now)" '{
   _id: "weird:1", type: "Weird", name: "X",
   created_at: $now, created_by: "admin", version: 1, predecessor: null
 }')" "weird:1" "Unknown type"
+
+# Signed-in (non-admin) writers ------------------------------------------
+# Runs when COUCH_PROXY_SECRET is set (the CouchDB [chttpd_auth] secret) and the server has the
+# proxy authentication handler enabled, as lnq-auth needs. Identities are made the way lnq-auth
+# makes them: X-Auth-CouchDB-UserName / -Roles plus an HMAC-SHA256 token of the name.
+if [ -n "${COUCH_PROXY_SECRET:-}" ]; then
+  echo "Running signed-in writer cases..."
+  RAW="${BASE%%://*}://${BASE#*@}"            # same server, no admin credentials
+  WRITER="$DB-annotator"; VIEWER="$DB-viewer"
+  curl -fsS -o /dev/null -X PUT "$BASE/$DB/_security" -H 'Content-Type: application/json' \
+    --data-binary "$(jq -n --arg w "$WRITER" --arg v "$VIEWER" '{admins:{names:[],roles:[]},members:{names:[],roles:[$w,$v]}}')"
+  token() { printf %s "$1" | openssl dgst -sha256 -hmac "$COUCH_PROXY_SECRET" | awk '{print $NF}'; }
+  # as USER ROLES METHOD PATH [BODY] -> HTTP status
+  as() {
+    local u="$1" roles="$2" method="$3" path="$4" body="${5:-}"
+    local args=(-s -o /dev/null -w '%{http_code}' -X "$method" "$RAW/$DB/$path"
+      -H "X-Auth-CouchDB-UserName: $u" -H "X-Auth-CouchDB-Roles: $roles" -H "X-Auth-CouchDB-Token: $(token "$u")")
+    [ -n "$body" ] && args+=(-H 'Content-Type: application/json' --data-binary "$body")
+    curl "${args[@]}"
+  }
+  expect() {  # expect STATUS DESC STATUS_GOT
+    if [ "$3" = "$1" ]; then ok "$2"; else fail "$2 — expected $1, got $3"; fi
+  }
+  ann() {  # ann ID CREATED_BY
+    jq -n --arg id "$1" --arg by "$2" --arg now "$(now)" '{
+      _id: $id, type: "Annotation", name: "web save", created_at: $now, created_by: $by,
+      version: 1, predecessor: null, project_id: "project:00000000-0000-4000-a000-000000000001",
+      case_id: "MED_LYMPH_001", status: "in_progress", producer: {kind: "manual", label: "test"},
+      seg_ref: {blob_id: "blob:0000000000000000000000000000000000000000000000000000000000000000"}}'
+  }
+  SHA=$(printf 'hello' | shasum -a 256 | awk '{print $1}')
+  BLOB=$(jq -n --arg id "blob:$SHA" --arg sha "$SHA" --arg now "$(now)" '{
+    _id: $id, type: "Blob", name: "x.txt", created_at: $now, created_by: "anna", version: 1, predecessor: null,
+    sha256: $sha, size: 5, mime_type: "text/plain", locations: [],
+    _attachments: {"x.txt": {content_type: "text/plain", data: "aGVsbG8="}}}')
+
+  expect 201 "annotator creates own Annotation" "$(as anna "$WRITER" PUT annotation:w1 "$(ann annotation:w1 anna)")"
+  expect 403 "annotator cannot forge created_by" "$(as anna "$WRITER" PUT annotation:w2 "$(ann annotation:w2 bob)")"
+  expect 201 "annotator creates a Blob with its attachment inline" "$(as anna "$WRITER" PUT "blob:$SHA" "$BLOB")"
+  REV=$(curl -fsS "$BASE/$DB/blob:$SHA" | jq -r ._rev)
+  expect 403 "annotator cannot update a Blob" "$(as anna "$WRITER" PUT "blob:$SHA/y.txt?rev=$REV" "x")"
+  REV=$(curl -fsS "$BASE/$DB/annotation:w1" | jq -r ._rev)
+  expect 403 "annotator cannot update an Annotation" "$(as anna "$WRITER" PUT annotation:w1 "$(ann annotation:w1 anna | jq --arg r "$REV" '. + {_rev: $r}')")"
+  expect 403 "annotator cannot DELETE" "$(as anna "$WRITER" DELETE "annotation:w1?rev=$REV")"
+  expect 403 "annotator cannot write a Cohort" "$(as anna "$WRITER" PUT cohort:x "$(jq -n --arg now "$(now)" '{_id:"cohort:x",type:"Cohort",name:"x",created_at:$now,created_by:"anna",version:1,predecessor:null,sources:[{kind:"local-uri",value:"x"}]}')")"
+  expect 403 "annotator cannot write an untyped doc" "$(as anna "$WRITER" PUT junk '{"a":1}')"
+  expect 403 "annotator cannot write the design doc" "$(as anna "$WRITER" PUT _design/evil '{"validate_doc_update":"function(){}"}')"
+  expect 200 "viewer reads" "$(as vera "$VIEWER" GET annotation:w1)"
+  expect 403 "viewer cannot write" "$(as vera "$VIEWER" PUT annotation:w3 "$(ann annotation:w3 vera)")"
+  expect 403 "another database's annotator cannot write here" "$(as otto "lnq-dev-annotator" PUT annotation:w4 "$(ann annotation:w4 otto)")"
+  expect 403 "a user with no role cannot read" "$(as nemo "" GET annotation:w1)"
+  BADTOK=$(curl -s -o /dev/null -w '%{http_code}' -X PUT "$RAW/$DB/annotation:w5" -H 'Content-Type: application/json' \
+    -H "X-Auth-CouchDB-UserName: anna" -H "X-Auth-CouchDB-Roles: $WRITER" -H "X-Auth-CouchDB-Token: 00" --data-binary "$(ann annotation:w5 anna)")
+  case "$BADTOK" in 401|403) ok "a wrong proxy token is not trusted ($BADTOK)";; *) fail "a wrong proxy token was trusted — got $BADTOK";; esac
+else
+  echo "(skipping signed-in writer cases: set COUCH_PROXY_SECRET to run them)"
+fi
 
 # Result -----------------------------------------------------------------
 if [ "$fails" -eq 0 ]; then

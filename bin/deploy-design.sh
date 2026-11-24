@@ -27,7 +27,13 @@ DB_NAME="${1:-lnq}"
 VALIDATOR_SRC="design/validate_doc_update.js"
 [ -f "$VALIDATOR_SRC" ] || { echo "Missing $VALIDATOR_SRC" >&2; exit 1; }
 
-BASE="https://admin:${COUCHDB_ADMIN_PASSWORD}@${DOMAIN_NAME}"
+# COUCH_URL (optional, e.g. http://127.0.0.1:5995) points at another CouchDB, such as a local
+# throwaway one for tests; otherwise https://$DOMAIN_NAME.
+if [ -n "${COUCH_URL:-}" ]; then
+  BASE="${COUCH_URL%%://*}://admin:${COUCHDB_ADMIN_PASSWORD}@${COUCH_URL#*://}"
+else
+  BASE="https://admin:${COUCHDB_ADMIN_PASSWORD}@${DOMAIN_NAME}"
+fi
 
 # Create the database if it doesn't already exist. 412 means "already there"; that's fine.
 # No -f: we want to inspect the status code rather than have curl bail on 4xx.
