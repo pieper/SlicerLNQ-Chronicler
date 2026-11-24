@@ -106,6 +106,12 @@ def resolve_local_path(ref, chronicle, canonical: str, local: str) -> str | None
     symlinks; nnU-Net is happy with symlinked inputs."""
     if not ref:
         return None
+    # Some early imports stored the Mac mount point (/private/tmp + canonical); treat those paths
+    # as canonical so they resolve on Jetstream too (the rewrite below maps them back on the Mac).
+    mac = "/private/tmp" + canonical if canonical else None
+
+    def demac(v: str) -> str:
+        return v[len("/private/tmp"):] if mac and v.startswith(mac + "/") else v
     # Blob-keyed: pull the Blob doc, walk its locations.
     blob_id = ref.get("blob_id")
     if blob_id:
@@ -121,6 +127,7 @@ def resolve_local_path(ref, chronicle, canonical: str, local: str) -> str | None
             v = loc.get("value") or ""
             if v.startswith("file://"):
                 v = v[len("file://"):]
+            v = demac(v)
             if canonical and local and v.startswith(canonical):
                 candidate = local + v[len(canonical):]
                 if os.path.lexists(candidate):
@@ -134,6 +141,7 @@ def resolve_local_path(ref, chronicle, canonical: str, local: str) -> str | None
         return None
     if value.startswith("file://"):
         value = value[len("file://"):]
+    value = demac(value)
     if canonical and local and value.startswith(canonical):
         candidate = local + value[len(canonical):]
         if os.path.lexists(candidate):
