@@ -79,7 +79,8 @@ def main():
     ap.add_argument("--folds", default="all", help='"all" (one model on every case; default) or e.g. 0,1,2,3,4')
     ap.add_argument("--annotator", help="only heads created by this user")
     ap.add_argument("--status", default="approved")
-    ap.add_argument("--same-cases-as", metavar="TRAININGJOB", help="freeze exactly this job's training_annotation_ids")
+    ap.add_argument("--same-cases-as", metavar="JOB_OR_LABEL",
+                    help="freeze exactly this job's training_annotation_ids (a trainingjob: id, or a run label)")
     ap.add_argument("--max-cases", type=int, help="the first N cases completed (by save time)")
     ap.add_argument("--labels-from-model", metavar="PAYLOADS_DIR",
                     help="model-only control: labels are bit --bit of <dir>/<case>/seg0.nrrd (path on the trainer)")
@@ -110,9 +111,12 @@ def main():
 
     jobs = [j for j in c.by_prefix("trainingjob:") if j.get("type") == "TrainingJob"]
     if a.same_cases_as:
-        src = next((j for j in jobs if j["_id"] == a.same_cases_as), None)
+        # a job id, or a label (every job of a label has the same frozen list)
+        src = next((j for j in jobs if a.same_cases_as in (j["_id"], j.get("label"))), None)
         if not src:
-            sys.exit(f"no TrainingJob {a.same_cases_as}")
+            sys.exit(f"no TrainingJob with id or label {a.same_cases_as}")
+        if src.get("project_id") != a.project_id:
+            sys.exit(f"refusing: {src['_id']} ({src.get('label')}) belongs to {src.get('project_id')}, not {a.project_id}")
         ids = list(src["training_annotation_ids"])
         anns = {d["_id"]: d for d in c.by_prefix("annotation:") if d["_id"] in set(ids)}
         heads = [anns[i] for i in ids if i in anns]
