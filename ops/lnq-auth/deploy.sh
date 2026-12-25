@@ -221,14 +221,16 @@ c = json.load(open(cfg))
 if c["db"] != db:
     sys.exit(f"  {cfg}: db is {c['db']}, expected {db}")
 h = {"Authorization": "Basic " + base64.b64encode(admin.encode()).decode()}
-for a, p in c["projects"].items():
+# the main round's projects, then every reader study's (config.readers[user].projects)
+checks = list(c["projects"].items()) + [(a, p) for r in (c.get("readers") or {}).values() for a, p in r["projects"].items()]
+for a, p in checks:
     try:
         d = json.load(urllib.request.urlopen(urllib.request.Request(f"{base}/{db}/{urllib.parse.quote(p['project_id'], safe='')}", headers=h)))
     except Exception as e:
         sys.exit(f"  REFUSING: {a} project {p['project_id']} is not in {db} ({e}); was this config built against a test CouchDB?")
     if d.get("type") != "Project" or d.get("anatomy", a) != a:
         sys.exit(f"  REFUSING: {p['project_id']} in {db} is not the {a} project")
-print(f"  {db}: {len(c['projects'])} projects found, {len(c['cases'])} cases")
+print(f"  {db}: {len(checks)} projects found ({len(c.get('readers') or {})} reader studies), {len(c['cases'])} cases")
 PY
   done
   say "app -> /srv/lnq-annotate"

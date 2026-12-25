@@ -60,6 +60,18 @@ sudo systemctl restart lnq-trainer-runner.service
 
    `shelve` stops the SU clock without destroying the disk. `destroy` is permanent.
 
+## Planning a run from the command line (experiments)
+
+`bin/plan-training.py` writes the TrainingJob docs for an experiment. It freezes the case list in
+the jobs, and the runner exports exactly that list.
+- **Workspace:** each job group gets its own, `<project training_workspace>/<label>`.
+- **Arms:** `--same-cases-as` and `--labels-from-model` make the matched "model only" control.
+- **Learning curve:** `--max-cases N` takes the first N completed cases.
+- **Output:** it prints the `trainer.sh create` lines.
+
+First use: `docs/nih-reader-study.md`. The runner and the export changed on 2026-12-25 (frozen
+lists, web labels, fold `all`, `label_source`), so update the gist before the next run.
+
 ## Smoke-test mode (recommended for first run)
 
 Before burning hours on a real 5-fold training, validate the orchestration end-to-end with `--smoke-test`:

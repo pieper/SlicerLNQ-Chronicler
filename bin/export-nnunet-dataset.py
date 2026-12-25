@@ -12,6 +12,23 @@ Mode:
   --link-mode symlink  (default; same approach as lnq-retro6.py)
   --link-mode copy     (forks the data — slower, more disk)
 
+LNQ Annotate (web) saves keep their label bytes as a CouchDB attachment on the Blob. Those are
+downloaded (sha256 checked against the content-addressed Blob id) and written into labelsTr as
+real files, whatever --link-mode says. Only per-model review saves (review.schema == 2) are
+used; a web head from the earlier tool counts as "old web format" and is skipped.
+
+Bookkeeping options (2026-12-25, the NIH reader study):
+  --annotation-ids FILE   use exactly these Annotations (JSON list, or one id per line), e.g. a
+                          TrainingJob's frozen training_annotation_ids, so every fold of a job trains
+                          on the same cases even while the reader keeps saving;
+  --annotator USER        only heads created by USER;
+  --labels-from-model DIR the "model only, no review" control: the same cases as the annotations
+                          select, but each label is the model's own p>=0.5 output, bit --bit of
+                          DIR/<case>/seg0.nrrd (LNQ Annotate payloads; --bit defaults to the
+                          project's anatomy);
+  --db                    the database (default lnq).
+Every export writes <dataset>/lnq_export.json: what was selected, from where, and each label's sha256.
+
 Files referenced via local-uri are resolved with --base-canonical / --base-local
 so paths stored as /media/share/LNQ-data/... map to the Mac mount when running
 locally, the same way the Slicer module does it.
@@ -25,16 +42,21 @@ Typical use:
       --task-name LNQinguinal \\
       --label-name inguinal_ln
 
-Reads chronicle.conf for DOMAIN_NAME and COUCHDB_ADMIN_PASSWORD.
+Reads chronicle.conf for DOMAIN_NAME and COUCHDB_ADMIN_PASSWORD (COUCH_URL, if set, overrides
+https://DOMAIN_NAME, e.g. a local test CouchDB).
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
+import gzip
+import hashlib
 import json
 import os
 import shutil
 import sys
+import urllib.parse
 
 try:
     import requests
@@ -63,9 +85,15 @@ class Chronicle:
         self.s.auth = ("admin", password)
 
     def get(self, doc_id: str) -> dict:
-        r = self.s.get(f"{self.base}/{self.db}/{doc_id}")
+        r = self.s.get(f"{self.base}/{self.db}/{urllib.parse.quote(doc_id, safe='')}")
         r.raise_for_status()
         return r.json()
+
+    def attachment(self, doc_id: str, name: str) -> bytes:
+        q = urllib.parse.quote
+        r = self.s.get(f"{self.base}/{self.db}/{q(doc_id, safe='')}/{q(name, safe='')}")
+        r.raise_for_status()
+        return r.content
 
     def list_by_type(self, type_name: str) -> list:
         prefix = {
@@ -149,6 +177,57 @@ def resolve_local_path(ref, chronicle, canonical: str, local: str) -> str | None
     return value
 
 
+ANATOMY_BIT = {"axillary": 0, "mediastinal": 1, "abdominopelvic": 2, "inguinal": 3}
+
+
+def is_web(ann: dict) -> bool:
+    return str(ann.get("_id", "")).startswith("annotation:lnqweb.")
+
+
+def web_label_bytes(seg_ref: dict, chronicle) -> bytes:
+    """An LNQ Annotate label: the Blob's attachment, checked against its content-addressed id."""
+    blob_id, name = seg_ref["blob_id"], seg_ref.get("attachment")
+    if not name:
+        atts = (chronicle.get(blob_id).get("_attachments") or {})
+        if len(atts) != 1:
+            raise RuntimeError(f"{blob_id}: {len(atts)} attachments and no attachment name in the seg_ref")
+        name = next(iter(atts))
+    data = chronicle.attachment(blob_id, name)
+    sha = hashlib.sha256(data).hexdigest()
+    if blob_id != f"blob:{sha}":
+        raise RuntimeError(f"{blob_id}/{name}: content sha256 is {sha}")
+    return data
+
+
+def split_nrrd(data: bytes):
+    """(header text, raw voxel bytes) of an attached-data NRRD (raw or gzip)."""
+    i = data.find(b"\n\n")
+    if i < 0:
+        raise RuntimeError("not an NRRD with attached data")
+    header = data[:i].decode("latin-1")
+    body = data[i + 2:]
+    fields = {k.strip(): v.strip() for k, _, v in (l.partition(":") for l in header.splitlines()[1:]) if not k.startswith("#")}
+    if fields.get("encoding") == "gzip":
+        body = gzip.decompress(body)
+    elif fields.get("encoding") != "raw":
+        raise RuntimeError(f"NRRD encoding {fields.get('encoding')} not handled")
+    return header, fields, body
+
+
+def model_label_bytes(seg0_path: str, bit: int) -> bytes:
+    """Bit `bit` of an LNQ Annotate payload seg0.nrrd (each model's p>=0.5 output) as a 0/1 NRRD on
+    the same grid (header kept, so the geometry is the CT's)."""
+    with open(seg0_path, "rb") as f:
+        header, fields, body = split_nrrd(f.read())
+    if fields.get("type") not in ("unsigned char", "uchar", "uint8"):
+        raise RuntimeError(f"{seg0_path}: type {fields.get('type')}, expected unsigned char")
+    table = bytes(((v >> bit) & 1) for v in range(256))
+    lines = [l for l in header.splitlines() if not l.startswith("encoding:")]
+    lines.insert(1, f"# lnq export: model-only label, bit {bit} of {os.path.basename(seg0_path)} (p>=0.5, unreviewed)")
+    lines.append("encoding: gzip")
+    return ("\n".join(lines) + "\n\n").encode("latin-1") + gzip.compress(body.translate(table), 6)
+
+
 def link_or_copy(src: str, dst: str, mode: str) -> None:
     # Idempotent: if src and dst already resolve to the same file (e.g. the
     # source data is already living at the canonical Dataset###/imagesTr
@@ -192,6 +271,13 @@ def main():
     ap.add_argument("--base-local", default="/private/tmp/media/share/LNQ-data",
                     help="Local mount prefix to substitute for canonical paths.")
     ap.add_argument("--conf", default="chronicle.conf")
+    ap.add_argument("--db", default="lnq", help="database (default lnq)")
+    ap.add_argument("--annotation-ids", help="use exactly these Annotations: a JSON list or one id per line "
+                    "(e.g. a TrainingJob's frozen training_annotation_ids)")
+    ap.add_argument("--annotator", help="only heads created by this user")
+    ap.add_argument("--labels-from-model", metavar="PAYLOADS_DIR",
+                    help="model-only control: labels from bit --bit of PAYLOADS_DIR/<case>/seg0.nrrd for the same cases")
+    ap.add_argument("--bit", type=int, default=None, help="with --labels-from-model: the model's bit (default: the project's anatomy)")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -199,8 +285,8 @@ def main():
         print(f"Missing {args.conf}", file=sys.stderr)
         sys.exit(1)
     conf = load_conf(args.conf)
-    chronicle = Chronicle(f"https://{conf.get('DOMAIN_NAME', 'lnq-chronicle.isomics.dev')}",
-                          "lnq", conf["COUCHDB_ADMIN_PASSWORD"])
+    base_url = conf.get("COUCH_URL") or f"https://{conf.get('DOMAIN_NAME', 'lnq-chronicle.isomics.dev')}"
+    chronicle = Chronicle(base_url, args.db, conf["COUCHDB_ADMIN_PASSWORD"])
 
     project = chronicle.get(args.project_id)
     if project.get("type") != "Project":
@@ -208,11 +294,23 @@ def main():
         sys.exit(1)
 
     # Cohort + resolution.
-    resolutions = [r for r in chronicle.list_by_type("CohortResolution")
-                   if r.get("cohort_id") == project["cohort_id"]]
+    # The newest resolution of the project's cohort or, if it has none (a rename-only cohort
+    # version, like 'LNQ abdominopelvic cohort' v2), of the nearest predecessor cohort that has one.
+    all_res = chronicle.list_by_type("CohortResolution")
+    cohort_id, seen, resolutions = project["cohort_id"], set(), []
+    while cohort_id and cohort_id not in seen and not resolutions:
+        seen.add(cohort_id)
+        resolutions = [r for r in all_res if r.get("cohort_id") == cohort_id]
+        if not resolutions:
+            try:
+                cohort_id = chronicle.get(cohort_id).get("predecessor")
+            except Exception:
+                cohort_id = None
     if not resolutions:
-        print(f"No CohortResolution for cohort {project['cohort_id']}", file=sys.stderr)
+        print(f"No CohortResolution for cohort {project['cohort_id']} or its predecessors", file=sys.stderr)
         sys.exit(1)
+    if cohort_id != project["cohort_id"]:
+        print(f"(cases from {cohort_id}'s resolution: {project['cohort_id']} has none of its own)")
     resolutions.sort(key=lambda r: (r.get("resolved_at") or r.get("created_at") or ""))
     cases_by_id = {c["case_id"]: c for c in resolutions[-1].get("cases", [])}
 
@@ -229,13 +327,37 @@ def main():
             break
         cur = d.get("predecessor")
 
-    # Latest Annotation per case across the project chain.
+    # Latest Annotation per case across the project chain (or exactly the given ones).
     annotations = [a for a in chronicle.list_by_type("Annotation")
                    if a.get("project_id") in project_chain]
-    annotations.sort(key=lambda a: (a.get("case_id") or "", a.get("version") or 0))
+    if args.annotator:
+        annotations = [a for a in annotations if a.get("created_by") == args.annotator]
     head_by_case: dict[str, dict] = {}
-    for ann in annotations:
-        head_by_case[ann["case_id"]] = ann   # later versions overwrite earlier
+    wanted = None
+    if args.annotation_ids:
+        with open(args.annotation_ids) as f:
+            txt = f.read().strip()
+        wanted = json.loads(txt) if txt.startswith("[") else [l.strip() for l in txt.splitlines() if l.strip()]
+        by_id = {a["_id"]: a for a in annotations}
+        missing = [i for i in wanted if i not in by_id]
+        if missing:
+            print(f"--annotation-ids: {len(missing)} not in this project chain"
+                  f"{' by ' + args.annotator if args.annotator else ''}, e.g. {missing[:3]}", file=sys.stderr)
+            sys.exit(1)
+        for i in wanted:
+            a = by_id[i]
+            if a["case_id"] in head_by_case:
+                print(f"--annotation-ids: two annotations for {a['case_id']}", file=sys.stderr)
+                sys.exit(1)
+            head_by_case[a["case_id"]] = a
+    else:
+        annotations.sort(key=lambda a: (a.get("case_id") or "", a.get("version") or 0))
+        for ann in annotations:
+            head_by_case[ann["case_id"]] = ann   # later versions overwrite earlier
+    model_bit = args.bit if args.bit is not None else ANATOMY_BIT.get(project.get("anatomy") or "")
+    if args.labels_from_model and model_bit is None:
+        print("--labels-from-model needs --bit (the project has no anatomy)", file=sys.stderr)
+        sys.exit(1)
 
     # Resolve label name from the Protocol if not specified.
     label_name = args.label_name
@@ -270,6 +392,8 @@ def main():
     skipped_no_ct = []
     skipped_seg_missing = []
     skipped_ct_missing = []
+    skipped_old_web = []
+    manifest_cases = []
 
     for case_id, case in sorted(cases_by_id.items()):
         head = head_by_case.get(case_id)
@@ -283,22 +407,49 @@ def main():
         if not seg_ref:
             skipped_no_seg.append(case_id)
             continue
+        if is_web(head) and (head.get("review") or {}).get("schema") != 2:
+            skipped_old_web.append(case_id)   # the earlier web tool's saves are not labels v2 trusts
+            continue
         ct_path = resolve_local_path(case.get("ct_ref"), chronicle,
                                      args.base_canonical, args.base_local)
-        seg_path = resolve_local_path(seg_ref, chronicle,
-                                       args.base_canonical, args.base_local)
         if not ct_path:
             skipped_no_ct.append(case_id)
             continue
         if not os.path.lexists(ct_path):
             skipped_ct_missing.append((case_id, ct_path))
             continue
-        if not os.path.lexists(seg_path):
-            skipped_seg_missing.append((case_id, seg_path))
-            continue
+        label_bytes, seg_path, source = None, None, "annotation"
+        if args.labels_from_model:
+            seg_path = os.path.join(args.labels_from_model, case_id, "seg0.nrrd")
+            source = f"model bit {model_bit}"
+            if not os.path.isfile(seg_path):
+                skipped_seg_missing.append((case_id, seg_path))
+                continue
+            label_bytes = model_label_bytes(seg_path, model_bit)
+        elif is_web(head):
+            label_bytes = web_label_bytes(seg_ref, chronicle)
+            seg_path = f"{seg_ref['blob_id']}/{seg_ref.get('attachment')}"
+        else:
+            seg_path = resolve_local_path(seg_ref, chronicle,
+                                          args.base_canonical, args.base_local)
+            if not seg_path or not os.path.lexists(seg_path):
+                skipped_seg_missing.append((case_id, seg_path))
+                continue
+        dst = os.path.join(labels_dir, f"{case_id}.nrrd")
         if not args.dry_run:
             link_or_copy(ct_path, os.path.join(images_dir, f"{case_id}_0000.nrrd"), args.link_mode)
-            link_or_copy(seg_path, os.path.join(labels_dir, f"{case_id}.nrrd"), args.link_mode)
+            if label_bytes is not None:
+                tmp = dst + ".tmp"        # atomic: a reader never sees a missing or half-written label
+                with open(tmp, "wb") as f:
+                    f.write(label_bytes)
+                os.replace(tmp, dst)
+            else:
+                link_or_copy(seg_path, dst, args.link_mode)
+        manifest_cases.append({
+            "case_id": case_id, "annotation_id": head["_id"], "created_by": head.get("created_by"),
+            "status": head.get("status"), "label_source": source, "label_from": seg_path,
+            "label_sha256": hashlib.sha256(label_bytes).hexdigest() if label_bytes is not None else None,
+            "ct": ct_path})
         included.append(case_id)
 
     manifest = {
@@ -310,6 +461,45 @@ def main():
     if not args.dry_run:
         with open(os.path.join(dataset_dir, "dataset.json"), "w") as f:
             json.dump(manifest, f, indent=2)
+        # labelsTr must hold exactly these cases (nnU-Net trains on whatever is there). Cases left
+        # from an earlier export are removed, but ONLY symlinks and label files an earlier export
+        # wrote itself (listed in its lnq_export.json): some datasets keep their real CTs and ground
+        # truth in imagesTr/labelsTr, and those are never deleted. Anything else stops the export.
+        keep = {f"{c}.nrrd" for c in included}
+        mine = set()
+        try:
+            with open(os.path.join(dataset_dir, "lnq_export.json")) as f:
+                mine = {f"{c['case_id']}.nrrd" for c in json.load(f).get("cases", []) if c.get("label_sha256")}
+        except (OSError, ValueError):
+            pass
+        stale, unsafe = [], []
+        for n in sorted(os.listdir(labels_dir)):
+            if not n.endswith(".nrrd") or n in keep:
+                continue
+            lab = os.path.join(labels_dir, n)
+            img = os.path.join(images_dir, n[:-len(".nrrd")] + "_0000.nrrd")
+            if not (os.path.islink(lab) or n in mine) or (os.path.lexists(img) and not os.path.islink(img)):
+                unsafe.append(n)
+                continue
+            os.remove(lab)
+            if os.path.lexists(img):
+                os.remove(img)
+            stale.append(n)
+        if unsafe:
+            print(f"REFUSING: {len(unsafe)} case(s) in {labels_dir} are not in this selection and are real files "
+                  f"(not written by this exporter), e.g. {unsafe[:3]}; nnU-Net would train on them. "
+                  "Export into a fresh dataset directory.", file=sys.stderr)
+            sys.exit(1)
+        with open(os.path.join(dataset_dir, "lnq_export.json"), "w") as f:
+            json.dump({
+                "exported_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                "exporter": "SlicerLNQ-Chronicler bin/export-nnunet-dataset.py",
+                "couch": base_url, "db": args.db, "project_id": args.project_id,
+                "project_chain": sorted(project_chain), "status": args.status,
+                "annotator": args.annotator, "annotation_ids": wanted,
+                "label_source": (f"model: bit {model_bit} of {args.labels_from_model}/<case>/seg0.nrrd"
+                                 if args.labels_from_model else "annotations"),
+                "removed_stale": stale, "cases": manifest_cases}, f, indent=1)
 
     print(f"Dataset: {dataset_dir}")
     print(f"  included:                {len(included)}")
@@ -319,6 +509,7 @@ def main():
     print(f"  skipped no ct_ref:       {len(skipped_no_ct)}")
     print(f"  skipped seg file gone:   {len(skipped_seg_missing)}")
     print(f"  skipped ct file gone:    {len(skipped_ct_missing)}")
+    print(f"  skipped old web format:  {len(skipped_old_web)}")
     if skipped_seg_missing[:3] or skipped_ct_missing[:3]:
         print()
         for c, p in (skipped_seg_missing + skipped_ct_missing)[:6]:

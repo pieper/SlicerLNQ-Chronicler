@@ -221,6 +221,39 @@ def with_preprocess_lock(base_dir, fn):
 
 # ----- runner -----
 
+def export_command(job, training_job_id, cfg, raw_dir, dataset_id, task_name, chronicle_conf,
+                   script="/opt/lnq/export-nnunet-dataset.py", python="python3"):
+    """The export-nnunet-dataset.py command for this job: exactly the job's frozen annotation list
+    (what the ModelGeneration will record), not whatever the project has approved by the time this
+    fold starts; and, for the "model only, no review" control, labels from the model's own output.
+    Writes the frozen list next to the dataset (raw_dir/.trainingjob_<id>.annotation_ids.json)."""
+    cmd = [
+        python, script,
+        "--project-id", job["project_id"],
+        "--output-root", raw_dir,
+        "--dataset-id", str(dataset_id),
+        "--task-name", task_name,
+        "--label-name", task_name.lower().replace("lnq", "").strip("_") + "_ln" or "lesion",
+        "--status", "approved",
+        "--link-mode", "symlink",
+        "--conf", chronicle_conf,
+    ]
+    frozen_ids = job.get("training_annotation_ids") or []
+    if frozen_ids:
+        ids_path = os.path.join(raw_dir, f".{training_job_id.replace(':', '_')}.annotation_ids.json")
+        with open(ids_path, "w") as f:
+            json.dump(frozen_ids, f)
+        cmd += ["--annotation-ids", ids_path]
+    label_source = cfg.get("label_source") or {}
+    if label_source.get("kind") == "model-seg0":
+        cmd += ["--labels-from-model", label_source["payloads"]]
+        if label_source.get("bit") is not None:
+            cmd += ["--bit", str(label_source["bit"])]
+    elif label_source and label_source.get("kind") != "annotations":
+        raise RuntimeError(f"unknown config.label_source {label_source}")
+    return cmd
+
+
 def run_subprocess_streaming(cmd, env=None, cwd=None):
     """Run a subprocess, streaming stdout/stderr to our stdout (which systemd
     captures to the journal)."""
@@ -339,7 +372,9 @@ def main():
     config_name = cfg.get("config_name") or "3d_fullres"
     planner     = cfg.get("planner") or "nnUNetPlannerResEncM"
     plans_id    = cfg.get("plans_identifier") or "nnUNetResEncUNetMPlans"
-    fold        = int(cfg.get("fold", 0))
+    # nnU-Net folds are 0-4, or "all" (one model on every case: the choice when the test set is
+    # external, as in the NIH reader study)
+    fold        = "all" if str(cfg.get("fold", 0)) == "all" else int(cfg.get("fold", 0))
     total_epochs = int(cfg.get("total_epochs") or 1000)
 
     ds_name = dataset_dirname(dataset_id, task_name)
@@ -384,20 +419,13 @@ def main():
 
     try:
         # 0. Regenerate the dataset locally on the share. Idempotent.
-        export_cmd = [
-            "python3", "/opt/lnq/export-nnunet-dataset.py",
-            "--project-id", job["project_id"],
-            "--output-root", raw_dir,
-            "--dataset-id", str(dataset_id),
-            "--task-name", task_name,
-            "--label-name", task_name.lower().replace("lnq", "").strip("_") + "_ln" or "lesion",
-            "--status", "approved",
-            "--link-mode", "symlink",
-            "--conf", args.chronicle_conf,
-        ]
-        rc = run_subprocess_streaming(export_cmd, env=env, cwd="/opt/lnq")
-        if rc != 0:
-            raise RuntimeError(f"export-nnunet-dataset.py exited {rc}")
+        export_cmd = export_command(job, training_job_id, cfg, raw_dir, dataset_id, task_name,
+                                    args.chronicle_conf)
+
+        def _export():
+            rc = run_subprocess_streaming(export_cmd, env=env, cwd="/opt/lnq")
+            if rc != 0:
+                raise RuntimeError(f"export-nnunet-dataset.py exited {rc}")
 
         # 1. plan_and_preprocess (file-locked across folds on the same share).
         def _maybe_preprocess():
@@ -411,7 +439,8 @@ def main():
             rc = run_subprocess_streaming(cmd, env=env)
             if rc != 0:
                 raise RuntimeError(f"plan_and_preprocess exited {rc}")
-        with_preprocess_lock(prep_dir, _maybe_preprocess)
+        # the export runs under the same lock, so a fold never preprocesses while another re-exports
+        with_preprocess_lock(prep_dir, lambda: (_export(), _maybe_preprocess()))
 
         # 2. Start heartbeat thread, then train.
         hb = threading.Thread(target=heartbeat_loop, daemon=True,
@@ -456,6 +485,10 @@ def main():
             "project_id": job["project_id"],
             "label": job.get("label", task_name.lower()),
             "training_annotation_ids": job.get("training_annotation_ids", []),
+            # which job and experiment arm produced it, and where its labels came from
+            "training_job_id": training_job_id,
+            "label_source": cfg.get("label_source") or {"kind": "annotations"},
+            "experiment": cfg.get("experiment"), "arm": cfg.get("arm"),
             "weights_ref": {"blob_id": weights_blob["_id"]},
             "framework": "nnUNetv2",
             "hardware": {

@@ -2,6 +2,10 @@
 
 How Tagwa (and Steve) sign in and do real reviews in the browser, and how to deploy or roll back.
 
+**Status (2026-12-25):** LNQ Annotate v2 (the per-model review) deployed, git `6c89268`. It
+includes Steve's NIH reader study (his own projects; see "Who can do what"). Both people have
+passwords (pieper 2026-11-24, idris 2026-12-14).
+
 **Status (2026-11-24):** deployed on lnq-chronicle, with username + password sign-in.
 - **Done:** OS patched and rebooted; backups and health running; CouchDB proxy auth, roles and
   validator; the production projects; the app and payloads; lnq-auth; the new Caddyfile; the
@@ -31,8 +35,11 @@ browser ──https──> Caddy (lnq-chronicle)
 validator:
 - `idris`: role `lnq-annotator`, so she writes production `lnq`. She also has
   `lnq-dev-annotator`, so she can practise in `lnq-dev`.
-- `pieper`: role `lnq-viewer`, so production is view-only. With `lnq-dev-annotator` he
-  annotates in `lnq-dev`.
+- `pieper`: role `lnq-annotator` since 2026-12-25, for his own **NIH reader study**
+  (`docs/nih-reader-study.md`). The app's `config.readers.pieper` sends his saves to four projects
+  of his own; Tagwa's round (`?round=main` on the worklist) is view only for him. That is a
+  client-side rule: the validator checks the writer, not the project. With `lnq-dev-annotator` he
+  can also practise in `lnq-dev`.
 - Annotators can only **create** Annotations and Blobs, as themselves (`created_by` is checked).
   Nothing can be overwritten or deleted.
 - Nobody else can sign in: only accounts in the allowlist can have a password.

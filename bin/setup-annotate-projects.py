@@ -25,11 +25,27 @@ corrections on top. Later re-annotation rounds repeat this (v+1).
   * refuses if a "ct_lymph_nodes correction" project already exists (run once per round);
   * --out writes the production config.json for web/build-annotate.ts --prod-config.
 
+--reader USER mode (a reader study on the NIH cases ONLY, e.g. Steve's non-expert reads, 2026-12-25).
+DRY RUN unless --yes-write-production:
+  * one new version of the NIH cohort ("IDC ct_lymph_nodes mediastinum"; created if absent) whose
+    resolution is exactly the given cases, nothing carried forward;
+  * four STANDALONE projects (predecessor None) "<study> (<USER>) - <anatomy>", members admin + USER
+    as annotator, with `reader_study: {reader, expertise, label}`. Standalone on purpose: a training
+    job on one of them exports only these reads (no TIMC/LNQ2023 ground truth through a chain);
+  * the protocol is the anatomy's current one, so labels mean the same thing as the main round's;
+  * training_workspace = <--workspace-root>/<USER>/<anatomy>: the trainer runner puts this project's
+    nnUNet_raw / preprocessed / results there, apart from every other project's;
+  * refuses if USER already has projects for that study label;
+  * --merge-config FILE adds `readers[USER] = {label, projects}` to that config.json (the web app then
+    sends USER's saves to these projects; everyone else keeps the main round's).
+
 Usage:
   bin/deploy-design.sh lnq-dev                      # create db + validator first
   bin/setup-annotate-projects.py --dev --db lnq-dev --cases MED_LYMPH_001 MED_LYMPH_021 ...
   bin/setup-annotate-projects.py --prod --cases-from ~/lnq-data/web-payloads/ct_lymph_nodes/v1/index.json
   bin/setup-annotate-projects.py --prod --cases-from ... --yes-write-production --out annotate-config.prod.json
+  bin/setup-annotate-projects.py --reader pieper --cases-from ~/lnq-data/web-payloads/ct_lymph_nodes/v1/index.json \
+      [--yes-write-production --merge-config ../SlicerLNQ/web/annotate-config.prod.json]
 
 COUCH_URL in the conf (CHRONICLE_CONF=...) points everything at another CouchDB, e.g. a local
 throwaway one for tests.
@@ -102,6 +118,13 @@ def main():
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dev", action="store_true", help="dev database (default lnq-dev)")
     mode.add_argument("--prod", action="store_true", help="production `lnq` (dry run unless --yes-write-production)")
+    mode.add_argument("--reader", metavar="USER", help="a reader study on these cases only, for USER (dry run unless --yes-write-production)")
+    ap.add_argument("--study", default="NIH reader study", help="reader: the study label (project names, app header)")
+    ap.add_argument("--expertise", default="non-expert", help="reader: recorded on the projects (non-expert | expert)")
+    ap.add_argument("--merge-config", help="reader: add readers[USER] to this config.json")
+    ap.add_argument("--workspace-root", default="/media/share/LNQ-data/LNQStudio-work/nih-reader-study",
+                    help="reader: each project's training_workspace is <root>/<USER>/<anatomy> (nnUNet_raw/preprocessed/results "
+                         "of its own, so its training runs never share a dataset id with anyone else's)")
     ap.add_argument("--db", default=None, help="target database (dev: lnq-dev; prod: lnq)")
     ap.add_argument("--source-db", default="lnq")
     ap.add_argument("--user", default="pieper", help="dev: the dev annotator (created_by / member)")
@@ -120,6 +143,8 @@ def main():
         sys.exit("give --cases or --cases-from")
     if a.prod:
         return prod_main(a, Couch(load_conf()))
+    if a.reader:
+        return reader_main(a, Couch(load_conf()))
     a.db = a.db or "lnq-dev"
     if a.db == "lnq":
         sys.exit("refusing: --dev never writes production `lnq`")
@@ -294,6 +319,82 @@ def prod_main(a, c):
     if a.out:
         with open(a.out, "w") as f:
             f.write(txt + "\n")
+
+
+NIH_COHORT_NAME = "IDC ct_lymph_nodes mediastinum"
+
+
+def reader_main(a, c):
+    db = a.db or "lnq"
+    write = a.yes_write_production
+    if not __import__("re").match(r"^[a-z][a-z0-9_.-]{0,63}$", a.reader):
+        sys.exit(f"bad user name {a.reader!r}")
+    s, _ = c.req("GET", f"/{db}")
+    if s != 200:
+        sys.exit(f"database {db} missing")
+    projects = [p for p in c.by_prefix(db, "project:") if p.get("type") == "Project"]
+    mine = [p for p in projects if (p.get("reader_study") or {}).get("reader") == a.reader
+            and (p.get("reader_study") or {}).get("label") == a.study]
+    if mine:
+        sys.exit(f"refusing: {a.reader} already has {len(mine)} '{a.study}' project(s) in {db}: {[p['_id'] for p in mine]}")
+    stamp = now()
+    # the NIH cohort: a new version of the existing one (its v1 was a 1-case pilot), or a fresh one
+    cohorts = [d for d in c.by_prefix(db, "cohort:") if d.get("type") == "Cohort" and d.get("name", "").startswith(NIH_COHORT_NAME)]
+    preds = {d.get("predecessor") for d in cohorts}
+    head = next((d for d in sorted(cohorts, key=lambda d: d.get("version", 0), reverse=True) if d["_id"] not in preds), None)
+    cohort = {"_id": f"cohort:{uuid.uuid4()}", "type": "Cohort", "version": int(head["version"]) + 1 if head else 1,
+              "predecessor": head["_id"] if head else None, "name": f"{NIH_COHORT_NAME} ({len(a.cases)} cases)",
+              "created_at": stamp, "created_by": "admin",
+              "description": "NIH CT Lymph Nodes (IDC ct_lymph_nodes), mediastinal CTs, for reader studies on the NIH "
+                             "cases only. The NIH masks are ignored.",
+              "sources": [CT_SOURCE]}
+    res = {"_id": f"cohortresolution:{uuid.uuid4()}", "type": "CohortResolution", "version": 1, "predecessor": None,
+           "name": f"{NIH_COHORT_NAME}: {len(a.cases)} cases", "created_at": stamp, "created_by": "admin",
+           "cohort_id": cohort["_id"], "resolved_at": stamp, "resolver": f"setup-annotate-projects --reader {a.reader}",
+           "cases": [{"case_id": cid, "study_uid": None, "series_uid": None, "patient_id": cid,
+                      "ct_ref": {"kind": "local-uri", "value": f"file://{a.ct_root}/{cid}_0000.nrrd"}} for cid in a.cases]}
+    print(f"{'WRITING' if write else 'DRY RUN (nothing written)'}: {db} on {c.base}: '{a.study}' for {a.reader} "
+          f"({a.expertise}), {len(a.cases)} cases; cohort {head['_id'] + ' v' + str(head['version']) if head else '(new)'} "
+          f"-> v{cohort['version']}")
+    docs, cfg_projects = [cohort, res], {}
+    for an in ANATOMIES:
+        # the anatomy's current protocol: from its newest project that names the anatomy, else the old head name
+        cands = [p for p in projects if p.get("anatomy") == an["anatomy"] and not p.get("reader_study")] or \
+                [p for p in projects if p.get("name") == an["head_name"]]
+        if not cands:
+            sys.exit(f"no project for {an['anatomy']} in {db} to take the protocol from")
+        src = max(cands, key=lambda p: (p.get("version", 0), p.get("created_at", "")))
+        proj = {"_id": f"project:{uuid.uuid4()}", "type": "Project", "version": 1, "predecessor": None,
+                "name": f"{a.study} ({a.reader}) - {an['anatomy']}", "created_at": stamp, "created_by": "admin",
+                "cohort_id": cohort["_id"], "protocol_id": src["protocol_id"], "project_kind": "annotation",
+                "anatomy": an["anatomy"], "model": an["model"],
+                "description": f"{a.reader}'s {a.expertise} reads of the NIH cases with LNQ Annotate v2 (per-model review "
+                               f"of {an['model']}). Standalone: no predecessor, so training sees only these reads.",
+                "reader_study": {"reader": a.reader, "expertise": a.expertise, "label": a.study},
+                "training_workspace": f"{a.workspace_root}/{a.reader}/{an['anatomy']}",
+                "members": [{"user": "admin", "role": "admin"}, {"user": a.reader, "role": "annotator"}]}
+        docs.append(proj)
+        cfg_projects[an["anatomy"]] = {"project_id": proj["_id"], "predecessor": None,
+                                       "protocol_id": src["protocol_id"], "model": an["model"], "bit": an["bit"]}
+        print(f"  {an['anatomy']:15s} {proj['_id']}  protocol {src['protocol_id']} (from {src['name']!r})")
+    if not write:
+        print(f"dry run: pass --yes-write-production to create these {len(docs)} documents")
+        return
+    for d in docs:
+        st = c.put_new(db, d)
+        if st not in (201, 202):
+            sys.exit(f"PUT {d['_id']} -> {st}")
+    entry = {"label": f"{a.study} · {a.reader}", "projects": cfg_projects}
+    print(json.dumps({"readers": {a.reader: entry}}, indent=1))
+    if a.merge_config:
+        with open(a.merge_config) as f:
+            cfg = json.load(f)
+        if cfg.get("db") != db:
+            sys.exit(f"{a.merge_config} is for db {cfg.get('db')}, not {db}; not merged")
+        cfg.setdefault("readers", {})[a.reader] = entry
+        with open(a.merge_config, "w") as f:
+            f.write(json.dumps(cfg, indent=1) + "\n")
+        print(f"merged readers[{a.reader}] into {a.merge_config}")
 
 
 if __name__ == "__main__":
