@@ -127,7 +127,7 @@ Every arm is scored on the same ground-truth cases, so all comparisons are paire
 **Per case:**
 1. Read the CT tab first.
 2. Then go through each model tab.
-3. In each tab, set that model's threshold, then decide every cluster: accept, reject or reassign.
+3. In each tab, set that model's threshold, then decide every finding: accept, reject or reassign.
 4. On Finish, *Mark complete*, then *Save & next*.
 
 The same scope as Tagwa's round 1 applies: no pixel editing "unless it's very bizarre", so the time
@@ -244,7 +244,7 @@ done
 - per-case voxel Dice;
 - node level, with a node being a 26-connected component, found if any predicted voxel touches it:
   sensitivity overall and for short axis ≥ 10 mm and ≥ 15 mm;
-- false-positive clusters per case;
+- false-positive findings per case (predicted 26-connected components touching no true node);
 - total volume error.
 
 The measures are the ones in `SlicerLNQ/LNQTrainer/server/lnq_trainer_server/evaluate.py`.
@@ -256,7 +256,7 @@ arm × test set as an InferenceRun doc with its metrics blob.
 **Metrics**
 - **Primary:** mean per-case Dice on each anatomy's ground truth. Each anatomy is reported on its own,
   with no pooled number.
-- **Secondary:** sensitivity for nodes with short axis ≥ 10 mm, and false-positive clusters per case.
+- **Secondary:** sensitivity for nodes with short axis ≥ 10 mm, and false-positive findings per case.
 
 **Statistics**
 - Paired bootstrap 95 % CIs over cases for C − B and C − A, and Wilcoxon signed-rank on per-case Dice.
