@@ -174,6 +174,8 @@ Every arm is scored on the same ground-truth cases, so all comparisons are paire
 1. Read the CT tab first.
 2. Then go through each model tab.
 3. In each tab, set that model's threshold, then decide every finding: accept, reject or reassign.
+   When unsure, give a **confidence** first (shift+1 … shift+5; 1 low, 5 high). It is optional, and
+   leaving it empty is fine.
 4. On Finish, *Mark complete*, then *Save & next*.
 
 The same scope as Tagwa's round 1 applies: no pixel editing "unless it's very bizarre", so the time
@@ -188,7 +190,24 @@ per case stays comparable.
 **Order:** worklist order (`MED_LYMPH_001`, …). That makes "the first N cases" well defined for the
 learning curve.
 
-**Time** is logged with every save (events and `timing.active_s`). Nothing to record by hand.
+**Time** is logged with every save (events and `timing.active_s`), and since 2026-12-26 with every
+decision (`time_s`, and `open_s` while the finding was open). Nothing to record by hand.
+
+**Confidence and checking (2026-12-26).**
+- Every decision can carry a confidence of 1–5.
+- The **Decisions** tab lists the decisions in the order made, filtered by confidence.
+- **An expert can check the reads:** the worklist link "check pieper's reads"
+  (`/annotate/lnq-annotate-worklist.html?review=pieper`) starts at confidence ≤ 3.
+  - Enter on an unchanged decision is an agreement.
+  - Anything else overrides it, and Steve's decision stays in the decision's `history`.
+  - The checker's save is the next version of Steve's chain.
+- **Arm C is unaffected.** `--annotator pieper` takes Steve's own versions, and C's frozen list
+  names them by id.
+- **A later arm, C′ (Steve's reads after an expert checked those rated ≤ N):** C's cases, but each
+  case's newest version (the checked one). The measure is what an expert's partial check adds, and
+  at what cost in expert time (the checks' `time_s`).
+  - **Not built:** `--same-cases-as` copies C's exact ids, which are Steve's versions. C′ needs a
+    `plan-training.py` option that takes the current heads of those cases instead.
 
 ## Bookkeeping on the server (production `lnq`, written 2026-12-25)
 
@@ -367,6 +386,9 @@ retrain both arms with 5 folds and compare the ensembles.
 5. **The reader arm is one 4-class model.** Steve reads all four classes on every case.
 
 ## Defaults I chose (say if you'd rather not)
+
+- **Checking starts at confidence ≤ 3, and decisions without a confidence are hidden.** "No
+  confidence too" shows them. The checker can change both, and the page remembers the choice.
 
 - **Arm B is 4-class too,** so C − B compares labels alone.
 - **Each ground-truth set is its model's frozen training list,** not "whatever is approved in that
