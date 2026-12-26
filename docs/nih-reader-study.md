@@ -1,23 +1,23 @@
 # NIH reader study: do non-expert reads of the NIH CTs train a model that holds up on the TIMC ground truth?
 
-**Status (2026-12-25):**
-- **Set up:** the projects, the app and the training and export tooling are in place.
-- **Not started:** the reads (Steve) and the scoring script.
-- **Steve's answers (2026-12-25):**
-  - The ground truth is the four sets below.
-  - All four anatomies are endpoints, not just mediastinal and axillary: many `MED_LYMPH` scans are
-    full torso, and the model sometimes swaps axillary and inguinal there.
+**Status (2026-12-26):**
+- **Set up:** the projects, the app, and the training and export tooling, including one 4-class
+  model per arm (built and tested on a local CouchDB, 2026-12-26).
+- **Not started:** the reads (Steve; none saved as of 26 Dec) and the scoring script.
+- **Decided:** everything, listed under "Decided" at the end. Steve's answers of 25 and 26 Dec:
+  - The ground truth is the four TIMC sets below; for abdominopelvic, the v6 (retro6) version.
+  - All four anatomies are endpoints.
   - Checkpoints are 20, then 45 and 90.
-- **Still open:** which abdominopelvic version is the ground truth (below).
+  - The reader arm trains **one 4-class model**, not four binary ones.
 
 **Who reads:** Steve (`pieper`), as a non-expert. His labels are kept apart from Tagwa's expert round.
 
 ## The question
 
-**Primary.** Train models on the 90 NIH CT Lymph Nodes CTs (IDC `ct_lymph_nodes`, the
-`MED_LYMPH` cases) and on nothing else, one per anatomy. Their labels are Steve's per-model reviews in LNQ Annotate v2.
-How well do those models do against the TIMC-annotated LNQ ground truth that today's models were
-trained on?
+**Primary.** Train one 4-class model (axillary, mediastinal, abdominopelvic, inguinal) on the 90
+NIH CT Lymph Nodes CTs (IDC `ct_lymph_nodes`, the `MED_LYMPH` cases) and on nothing else. Its labels
+are Steve's per-model reviews in LNQ Annotate v2. How well does it do, anatomy by anatomy, against
+the TIMC-annotated LNQ ground truth that today's models were trained on?
 
 **Secondary.** Does Steve's review add anything over the models' own unreviewed output on the same CTs?
 
@@ -28,27 +28,37 @@ case would no longer need her.
 ## Ground truth: the TIMC sets
 
 "LNQ TIMC training data" means the expert-annotated sets that trained today's four models (Steve
-confirmed this, 2026-12-25). All four resolve to files on the share; checked with read-only dry-run
-exports on the box.
+confirmed this, 2026-12-25).
+- **Each set is exactly the list its model trained on.** The export takes a model's id
+  (`--annotation-ids modelgeneration:…`), so later saves in those projects can't change the ground
+  truth.
+- **All four resolve to files on the share:** 120, 20, 69 and 20 cases, checked with read-only dry-run
+  exports on the box (2026-12-26).
 
 | anatomy | project (the round before the NIH cases) | cases | who made the labels | model trained on it |
 |---|---|---|---|---|
 | mediastinal | `project:6ad8daf8-2c42-4dd5-bb40-5d9f22ac3435` (LNQ mediastinal v2; LNQ2023 fully annotated) | 120 approved | Tagwa Idris (from the LNQ2023 DICOM SEGs) | mediastinal-v1, 5 folds |
 | axillary | `project:9d987353-7a11-411a-8a92-3b28a177fcc8` (LNQ axillary v2) | 20 approved | Tagwa Idris (phase 2 dual-label segmentations) | axillary-v1, 5 folds |
-| abdominopelvic | `project:9ab0132f-2763-4802-9cc6-f2bebf13b479` (LNQ abdominopelvic v2; chained to "LNQ retro (imported)") | 69 cases, six versions each: **ground truth to choose, below** | v1 manual; v2–v6 the retro rounds | abdominopelvic-v1 (retro6, 5 folds), trained on v6 |
+| abdominopelvic | `project:9ab0132f-2763-4802-9cc6-f2bebf13b479` (LNQ abdominopelvic v2; chained to "LNQ retro (imported)") | 69, the **v6** (retro6) version of each | v1 manual, then retro rounds 2–6, each reviewed and fixed by people | abdominopelvic-v1 (retro6, 5 folds), trained on v6 |
 | inguinal | `project:6df510d9-c66b-485d-9e09-5f4998151103` (Inguinal LN retro1) | 20 approved (49 others not approved) | Syed (`syed-inguinal-v1`), some refined by Tagwa, with a second review | inguinal-retro1, 4 of 5 folds |
 
-**Abdominopelvic: which version is the ground truth?** Each of the 69 cases has a six-version chain.
+**Abdominopelvic: v6 is the ground truth (Steve, 2026-12-26).** Each of the 69 cases has a
+six-version chain.
 - **v1** is `approved`, with producer "manual", from `LNQ-retro/segmentations/`.
-- **v2–v6** are `submitted_for_review`, recorded as producer *model* `retro2` … `retro6`, from
-  `LNQ-retro/retroN/retroN-segmentations/`.
-- **Today's abdominopelvic-v1 model was trained on v6.**
-- **v1 and v6 differ a great deal.** Over the 69 cases the median Dice between them is 0.16, v6 has
-  3.3 times v1's labelled volume, and v6 is larger in 52 cases. 8 cases are empty in both.
-- **Both choices work with the tooling:**
-  - **v6:** `--status submitted_for_review`, the heads. This is what my first dry run used, which
-    found 68 with a label.
-  - **v1:** `--annotation-ids` with a list of the v1 ids.
+- **v2–v6** come from the retro rounds 2–6 (`LNQ-retro/retroN/retroN-segmentations/`). People
+  reviewed and fixed every round.
+  - Chronicle records them as producer *model* `retro2` … `retro6`, status `submitted_for_review`.
+    That undersells them, but the records are immutable, so this note is the correction.
+- **Why v6 and not v1.** The aim is to quantify the nodes as accurately as possible, then use the
+  quantities (and perhaps radiomics) to study disease states and treatment response. Reproducing
+  one person's outline is not the aim, and v6 is the best quantification there is.
+- **v1 and v6 differ a great deal**, for the record: over the 69 cases the median Dice between them is
+  0.16, v6 has 3.3 times v1's labelled volume, and v6 is larger in 52 cases. 8 cases are empty in
+  both.
+- **Which annotations:** exactly abdominopelvic-v1's training list,
+  `modelgeneration:a3aab2fd-7c59-48fc-b596-53a7d2065011` (69 annotations, all version 6).
+  - "The newest version of each case" would lose one: `case_0178` has a version 7 with no label (a
+    review status saved from Slicer on 2026-05-09). That is why an earlier dry run found 68.
 
 **Out-of-fold predictions of the current models are already on the share.** nnU-Net saved each
 fold's validation cases, so the ground-truth cases have predictions from a model that did not train
@@ -74,7 +84,7 @@ on them. The baseline arm therefore costs no GPU time.
 | anatomy | NIH cases with ≥ 1 mL of model output | ground-truth cases | arm A (out of fold) |
 |---|---|---|---|
 | mediastinal | 86 of 90 | 120 | 120 |
-| abdominopelvic | 54 | 68–69 (version to choose) | 69 |
+| abdominopelvic | 54 | 69 (v6) | 69 |
 | inguinal | 48 | 20 | 16 |
 | axillary | 35 | 20 | 20 |
 
@@ -92,10 +102,20 @@ Every arm is scored on the same ground-truth cases, so all comparisons are paire
 | arm | trained on | labels | GPU |
 |---|---|---|---|
 | **A** reference | the TIMC set itself (today's model) | expert | none (out-of-fold predictions exist) |
-| **B** model only | the NIH cases Steve completed | the model's own p ≥ 0.5 output, unreviewed (bit of the payload `seg0.nrrd`) | one run |
-| **C** reader | the same NIH cases | Steve's v2 review | one run |
+| **B** model only | the NIH cases Steve completed | the models' own p ≥ 0.5 output, unreviewed (the payload `seg0.nrrd` bits) | one 4-class run |
+| **C** reader | the same NIH cases | Steve's v2 review, all four anatomies | one 4-class run |
 | D (later) | the same NIH cases | Tagwa's expert review | one run |
 | E (later) | TIMC + NIH (C's labels) | expert + reader | 5 folds, scored on the TIMC held-out folds |
+
+**One 4-class model per arm (Steve, 2026-12-26).**
+- **Why now and not before:** today's four models are binary because the TIMC sets label different
+  scans for each anatomy. In this study Steve reads all four anatomies on every case, so every
+  training case is labelled for every class.
+- **B is 4-class too.** That keeps C − B a comparison of labels alone, with the same model type,
+  cases and training.
+- **A stays as today's four binary models.** So C vs A also compares a 4-class model with four binary
+  ones.
+- Details are under "The 4-class model" below.
 
 **The contrasts:**
 - **C − B, the value of the review.** This is the clean comparison. B and C use the same CTs and the
@@ -114,6 +134,32 @@ Every arm is scored on the same ground-truth cases, so all comparisons are paire
 - C − B is clean, because the leakage is identical in both arms.
 - A leakage-free "NIH only" number would need proposals from a model that never saw the test cases,
   and none exists today.
+
+## The 4-class model
+
+- **Classes:** 1 axillary, 2 mediastinal, 3 abdominopelvic, 4 inguinal (the payload bit order, plus
+  one); 0 is background. They are in `dataset.json` and in the job's `config.classes`.
+- **Which cases:** a case counts only when **all four anatomies are complete** (each tab's save is
+  `approved`). Its completion time, for "the first N", is the time of its last anatomy's save.
+  `plan-training.py` reports the cases complete in only some anatomies and leaves them out.
+- **Where it is filed:** under the mediastinal reader project, the first `--project-id`.
+  - `config.classes` lists all four projects, and the ModelGeneration copies it.
+  - The workspace is `…/nih-reader-study/pieper/multiclass/<label>`.
+- **Reader labels (C):** the four saved anatomies merged into one label map.
+  - LNQ Annotate gives each voxel one class, so they shouldn't overlap.
+  - If two saves do claim a voxel (a stale head), the later save wins. The count is in
+    `lnq_export.json` (`contested_voxels`) and is printed.
+- **Model-only labels (B):** the four bits of the payload `seg0.nrrd`.
+  - The payload builder already gives a voxel claimed by two models to the more probable one, so
+    the bits never overlap: 0 of 23.2 million labelled voxels across the 90 cases (checked
+    2026-12-26).
+  - The export stops if it ever finds a voxel with two bits.
+- **Tested** on a local CouchDB with synthetic saves built from real payloads. The tests covered:
+  - a case with one tab left incomplete (left out);
+  - a reassignment, and a stale overlapping save;
+  - the model-only labels, and "the first N";
+  - the planner's refusals;
+  - nnU-Net's label checks: values, and size, spacing, origin and direction against each CT.
 
 ## Reading protocol (Steve)
 
@@ -135,8 +181,8 @@ per case stays comparable.
 - **Training counts only complete anatomies.** An anatomy's save is `approved` only when nothing is
   left unset in it and its tab is marked complete.
 - **Mark complete on all four tabs of every case.** *Mark complete* is per model tab, not per case.
-  - An anatomy left unmarked stays `in_progress` and drops out of that anatomy's training set.
-  - The four case lists then stop matching.
+  - The 4-class model uses a case only when all four of its anatomies are complete. One tab left
+    unmarked drops the whole case.
   - The worklist shows each anatomy's progress.
 
 **Order:** worklist order (`MED_LYMPH_001`, …). That makes "the first N cases" well defined for the
@@ -185,6 +231,8 @@ reads. Each has members admin + pieper (annotator), the anatomy's current protoc
   `model-seg0` for arm B). `config.experiment` and `config.arm` name the run.
 - **ModelGeneration:** the runner copies `training_job_id`, `label_source`, `experiment` and `arm`
   into it.
+- **Multi-class jobs** (`--project-id` once per anatomy) carry `config.classes`. The runner hands the
+  export every class's project, and the export writes one dataset with a label per class.
 
 **Datasets**
 - Every exported dataset has `lnq_export.json`: the selection, each case's annotation id and the
@@ -194,53 +242,57 @@ reads. Each has members admin + pieper (annotator), the anatomy's current protoc
 ## Running it
 
 **0. Before the first training run:** update the public gist that trainer instances fetch their
-scripts from (see `docs/training.md`). The export and the runner changed on 2026-12-25:
+scripts from (see `docs/training.md`). The export and the runner changed on 2026-12-25 and 26:
 ```sh
 gh gist edit ea740fee37abde0f4aa2612338b410a7 bin/trainer-runner.py
 gh gist edit ea740fee37abde0f4aa2612338b410a7 bin/export-nnunet-dataset.py
 ```
 
 **1. Checkpoints for the learning curve:** N = 20 completed cases first. Twenty was enough for a
-good start on some earlier models. Then N = 45 and N = 90, if 20 isn't enough. At each N, plan arms
-C and B for all four anatomies (run from the Chronicler repo; prints each job and its
-`bin/trainer.sh create …` line; drop `--yes` for a dry run first):
+good start on some earlier models. Then N = 45 and N = 90, if 20 isn't enough. At each N, plan arm C,
+then arm B on exactly C's cases. Run this from the Chronicler repo; each command prints its job and
+its `bin/trainer.sh create …` line. Drop `--yes` for a dry run first.
 ```sh
 N=20; X=nih-reader-2026-12; PAY=/media/share/LNQ-data/web-payloads/ct_lymph_nodes/v1
-for a in mediastinal:ef52eb9d-c3a6-406e-9077-0a79156524d4 axillary:aa41dbd3-3238-40af-9904-8bb917870042 \
-         abdominopelvic:58e304b5-943d-46fa-97e9-36993c1a249d inguinal:df2e538b-8664-4aa0-bfe1-81f00d276019; do
-  name=${a%%:*}; pid=project:${a#*:}
-  # arm C: the first N cases Steve completed in this anatomy, his labels
-  bin/plan-training.py --project-id $pid --annotator pieper --max-cases $N \
-      --label nih-pieper-$name-reader-n$N --experiment $X --arm reader --yes
-  # arm B: exactly the same cases, the model's own p >= 0.5 output as labels
-  bin/plan-training.py --project-id $pid --same-cases-as nih-pieper-$name-reader-n$N --labels-from-model $PAY \
-      --label nih-pieper-$name-modelonly-n$N --experiment $X --arm model-only --yes
-done
+P4="--project-id project:ef52eb9d-c3a6-406e-9077-0a79156524d4 --project-id project:aa41dbd3-3238-40af-9904-8bb917870042 \
+    --project-id project:58e304b5-943d-46fa-97e9-36993c1a249d --project-id project:df2e538b-8664-4aa0-bfe1-81f00d276019"
+# arm C: the first N cases Steve completed in all four anatomies, his labels
+bin/plan-training.py $P4 --annotator pieper --max-cases $N \
+    --label nih-pieper-4class-reader-n$N --experiment $X --arm reader --yes
+# arm B: exactly the same cases, the models' own p >= 0.5 output as labels
+bin/plan-training.py $P4 --same-cases-as nih-pieper-4class-reader-n$N --labels-from-model $PAY \
+    --label nih-pieper-4class-modelonly-n$N --experiment $X --arm model-only --yes
 ```
-- **"The first N"** means the first N approved heads by save time. Planning when exactly N are done
-  takes all of them.
-- **`--same-cases-as` takes a job id or a run label.** It refuses a job from another project.
+(In zsh, use `${=P4}`, or put the four `--project-id`s on each line.)
+- **"The first N"** means the first N cases whose four anatomies are all approved, ordered by each
+  case's last save. Planning when exactly N are done takes all of them.
+- **`--same-cases-as` takes a job id or a run label.** It refuses a job planned on other projects.
 - **`--folds all`** (the default) trains one model on every case, which fits an external test set.
-- **Parallel runs:** eight runs per checkpoint means eight g3.xl instances. Four parallel folds once
-  ran 3× slower on the share. So start them in two waves of four, or check the share's I/O after the
-  first few start.
+- **Two instances per checkpoint**, one per arm, so the share's I/O is not a concern. (Four parallel
+  folds once ran 3× slower on it.)
 
 **2. Predict the ground truth** on the same instance, before shelving it:
-1. **Export each ground-truth set once** into a shared test workspace (`T=/media/share/LNQ-data/LNQStudio-work/nih-reader-study/testsets/nnUNet_raw`):
+1. **Export each ground-truth set once** into a shared test workspace
+   (`T=/media/share/LNQ-data/LNQStudio-work/nih-reader-study/testsets/nnUNet_raw`). Each uses exactly
+   the list its model trained on. All four were dry-run on the box on 2026-12-26: 120, 20, 69 and 20
+   cases.
 
-   | anatomy | command |
+   | anatomy | command (`E="bin/export-nnunet-dataset.py --output-root $T"`) |
    |---|---|
-   | mediastinal | `bin/export-nnunet-dataset.py --project-id project:6ad8daf8-2c42-4dd5-bb40-5d9f22ac3435 --output-root $T --dataset-id 900 --task-name TIMCmediastinal` |
-   | axillary | `bin/export-nnunet-dataset.py --project-id project:9d987353-7a11-411a-8a92-3b28a177fcc8 --output-root $T --dataset-id 901 --task-name TIMCaxillary` |
-   | abdominopelvic | `bin/export-nnunet-dataset.py --project-id project:9ab0132f-2763-4802-9cc6-f2bebf13b479 --output-root $T --dataset-id 902 --task-name TIMCabdominopelvic`, followed by `--status submitted_for_review` (v6) or `--annotation-ids <v1 list>` (v1) |
-   | inguinal | `bin/export-nnunet-dataset.py --project-id project:6df510d9-c66b-485d-9e09-5f4998151103 --output-root $T --dataset-id 903 --task-name TIMCinguinal` |
+   | mediastinal | `$E --project-id project:6ad8daf8-2c42-4dd5-bb40-5d9f22ac3435 --dataset-id 900 --task-name TIMCmediastinal --annotation-ids modelgeneration:af15e855-bbfa-457c-9bc0-d35298e4f281` |
+   | axillary | `$E --project-id project:9d987353-7a11-411a-8a92-3b28a177fcc8 --dataset-id 901 --task-name TIMCaxillary --annotation-ids modelgeneration:2d0bc60c-46a8-424c-b765-174915a9a86f` |
+   | abdominopelvic | `$E --project-id project:9ab0132f-2763-4802-9cc6-f2bebf13b479 --dataset-id 902 --task-name TIMCabdominopelvic --annotation-ids modelgeneration:a3aab2fd-7c59-48fc-b596-53a7d2065011 --status submitted_for_review` |
+   | inguinal | `$E --project-id project:6df510d9-c66b-485d-9e09-5f4998151103 --dataset-id 903 --task-name TIMCinguinal --annotation-ids modelgeneration:6b5869fe-5ada-4420-97a2-ff2aeef37687` |
 
-2. **Predict with each arm's model:** `nnUNetv2_predict -d <arm dataset> -c 3d_fullres -p nnUNetResEncUNetMPlans -f all -i $T/<test dataset>/imagesTr -o <arm workspace>/pred-timc`.
-   - Each anatomy's model predicts only its own set.
-   - Expect about 1–2 GPU-hours for mediastinal (120 cases), about 1 h for abdominopelvic, and well
-     under 1 h each for axillary and inguinal.
+   The model ids are fold 0 of mediastinal-v1 and axillary-v1, abdominopelvic-v1 (retro6), and fold 0
+   of inguinal-retro1. Every fold of a model has the same list.
 
-**3. Score each arm against the TIMC labels** (paired by case):
+2. **Predict with each arm's model:** `nnUNetv2_predict -d <arm dataset> -c 3d_fullres -p nnUNetResEncUNetMPlans -f all -i $T/<test dataset>/imagesTr -o <arm workspace>/pred-timc/<test dataset>`.
+   - The one 4-class model predicts all four sets (229 cases), and each set is scored on its own class.
+   - Expect about 3–4 GPU-hours per arm.
+
+**3. Score each arm against the TIMC labels** (paired by case). For a 4-class arm, set *k* is scored on
+class *k* of the prediction:
 - per-case voxel Dice;
 - node level, with a node being a 26-connected component, found if any predicted voxel touches it:
   sensitivity overall and for short axis ≥ 10 mm and ≥ 15 mm;
@@ -254,9 +306,14 @@ arm × test set as an InferenceRun doc with its metrics blob.
 ## What would count (set before seeing results)
 
 **Metrics**
-- **Primary:** mean per-case Dice on each anatomy's ground truth. Each anatomy is reported on its own,
-  with no pooled number.
-- **Secondary:** sensitivity for nodes with short axis ≥ 10 mm, and false-positive findings per case.
+- **Primary:** mean per-case Dice on each anatomy's ground truth, using that anatomy's class. Each
+  anatomy is reported on its own, with no pooled number.
+- **Secondary:**
+  - sensitivity for nodes with short axis ≥ 10 mm, and false-positive findings per case;
+  - **any-class Dice:** the prediction's four classes merged against the same ground truth. A node
+    found but given the wrong class counts as a miss in the primary Dice and as a hit here, so the
+    gap between the two measures class confusion (e.g. axillary vs inguinal). It also compares
+    detection fairly with arm A's binary models.
 
 **Statistics**
 - Paired bootstrap 95 % CIs over cases for C − B and C − A, and Wilcoxon signed-rank on per-case Dice.
@@ -281,14 +338,12 @@ retrain both arms with 5 folds and compare the ensembles.
   - **One fold-all run** is ~10–12 h (35 s/epoch × 1000 epochs, solo), so about 700 SU.
     - nnU-Net's epoch is a fixed number of iterations, so a 20-case run costs about the same as a
       90-case run.
-  - **One checkpoint** is four anatomies × arms B and C, 8 runs: about 5,600 SU. Predicting the
-    ground truth adds about 400 SU, so about **6,000 SU per checkpoint**.
-  - **N = 20 alone** is about 6,000 SU. All three checkpoints (20 / 45 / 90) are about **18,000 SU**.
+    - Four classes instead of one barely change that.
+  - **One checkpoint** is two runs, arms B and C: about 1,400 SU. Predicting the four ground-truth
+    sets adds about 400 SU (3–4 GPU-hours per arm), so about **1,800 SU per checkpoint**.
+  - **All three checkpoints** (20 / 45 / 90) are about **5,400 SU**, against about 18,000 for four
+    binary models per arm.
   - Check the allocation balance before starting.
-- **A cheaper design, not built:** one 4-class model per arm instead of four binary ones.
-  - That is 2 runs per checkpoint, about 1,500 SU.
-  - It learns the axillary / inguinal distinction directly.
-  - It needs a 4-label export, and it is no longer the same model type as today's four.
 
 ## Later: "can reads improve the models?" (arm E)
 
@@ -305,9 +360,14 @@ retrain both arms with 5 folds and compare the ensembles.
    inguinal mix-ups, so they are good for training.
 3. Checkpoints: N = 20 first, then 45 and 90 if needed.
 
-## Open questions for Steve
+## Decided (Steve, 2026-12-26)
 
-1. **Abdominopelvic ground truth:** v1 (manual) or v6 (retro6, which trained today's model)? See
-   "Abdominopelvic: which version is the ground truth?" above.
-2. **Four binary models per arm, or one 4-class model?** About 6,000 vs 1,500 SU per checkpoint. See
-   Budget.
+4. **Abdominopelvic ground truth is v6.** The retro rounds were reviewed and fixed by people, and the
+   aim is the most accurate quantification, not a match to one person's outline.
+5. **The reader arm is one 4-class model.** Steve reads all four classes on every case.
+
+## Defaults I chose (say if you'd rather not)
+
+- **Arm B is 4-class too,** so C − B compares labels alone.
+- **Each ground-truth set is its model's frozen training list,** not "whatever is approved in that
+  project now".

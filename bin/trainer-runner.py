@@ -226,18 +226,23 @@ def export_command(job, training_job_id, cfg, raw_dir, dataset_id, task_name, ch
     """The export-nnunet-dataset.py command for this job: exactly the job's frozen annotation list
     (what the ModelGeneration will record), not whatever the project has approved by the time this
     fold starts; and, for the "model only, no review" control, labels from the model's own output.
-    Writes the frozen list next to the dataset (raw_dir/.trainingjob_<id>.annotation_ids.json)."""
-    cmd = [
-        python, script,
-        "--project-id", job["project_id"],
+    Writes the frozen list next to the dataset (raw_dir/.trainingjob_<id>.annotation_ids.json).
+    A multi-class job (config.classes, one project per anatomy) exports ONE dataset with a label
+    per class: the export gets every class's project, and numbers the classes itself."""
+    classes = cfg.get("classes") or []
+    cmd = [python, script]
+    for pid in ([c["project_id"] for c in classes] if classes else [job["project_id"]]):
+        cmd += ["--project-id", pid]
+    cmd += [
         "--output-root", raw_dir,
         "--dataset-id", str(dataset_id),
         "--task-name", task_name,
-        "--label-name", task_name.lower().replace("lnq", "").strip("_") + "_ln" or "lesion",
         "--status", "approved",
         "--link-mode", "symlink",
         "--conf", chronicle_conf,
     ]
+    if not classes:
+        cmd += ["--label-name", task_name.lower().replace("lnq", "").strip("_") + "_ln" or "lesion"]
     frozen_ids = job.get("training_annotation_ids") or []
     if frozen_ids:
         ids_path = os.path.join(raw_dir, f".{training_job_id.replace(':', '_')}.annotation_ids.json")
@@ -247,7 +252,7 @@ def export_command(job, training_job_id, cfg, raw_dir, dataset_id, task_name, ch
     label_source = cfg.get("label_source") or {}
     if label_source.get("kind") == "model-seg0":
         cmd += ["--labels-from-model", label_source["payloads"]]
-        if label_source.get("bit") is not None:
+        if label_source.get("bit") is not None and not classes:
             cmd += ["--bit", str(label_source["bit"])]
     elif label_source and label_source.get("kind") != "annotations":
         raise RuntimeError(f"unknown config.label_source {label_source}")
@@ -489,6 +494,8 @@ def main():
             "training_job_id": training_job_id,
             "label_source": cfg.get("label_source") or {"kind": "annotations"},
             "experiment": cfg.get("experiment"), "arm": cfg.get("arm"),
+            # a multi-class model: label value -> anatomy and project (project_id above is the first)
+            "classes": cfg.get("classes"),
             "weights_ref": {"blob_id": weights_blob["_id"]},
             "framework": "nnUNetv2",
             "hardware": {
