@@ -119,7 +119,8 @@ Every step below was run on 2026-11-24; `auth` was re-run the same day for passw
 | `ops/lnq-auth/deploy.sh auth` | creates the `lnq-auth` user and service, `/etc/lnq-auth/` (secrets 0600) and `/var/lib/lnq-auth/` (passwords, 0700); installs the users file | a second (lnq-auth restart) |
 | `ops/lnq-auth/deploy.sh couch` | proxy auth on, `_security` on `lnq` / `lnq-dev`, validator with the writer-role gate on both. **Restarts CouchDB.** | a few seconds |
 | production projects (below) | 12 new docs in `lnq` | none |
-| `ops/lnq-auth/deploy.sh app` | `/srv/lnq-annotate` (the build) and ~400 MB of payloads to `/media/share/LNQ-data/web-payloads`. Refuses a config whose project ids are not in its database. | none |
+| `ops/lnq-auth/deploy.sh app` | `/srv/lnq-annotate` (the build) and the payloads to `/media/share/LNQ-data/web-payloads`. Refuses a config whose project ids are not in its database. | none |
+| `ops/lnq-auth/deploy.sh payloads` | only the payloads: per case `meta.json`, the model codes and, since 2026-12-26, the CT as slabs (`ct-slabs.bin`, SlicerLNQ `web/worker/ct_slabs.py`; 9 GB for the 90 NIH CTs, then only what changed). The app reads the slabs by range requests and shows the CT as it arrives. | none |
 | `ops/lnq-auth/deploy.sh caddy` | new `/etc/caddy/Caddyfile` (the old one is kept as `.bak-<time>`). Validated before a graceful reload. | none |
 | `ops/lnq-auth/deploy.sh verify` | nothing written. Anonymous checks against production, plus dicomweb and the admin route. One deliberately wrong password for a made-up user name (logged as a failure). | none |
 
@@ -190,6 +191,15 @@ person. Removing someone also ends their existing session.
 - The CouchDB changes are additive. To undo them, set `chttpd/authentication_handlers` back to
   `{chttpd_auth, cookie_authentication_handler}, {chttpd_auth, default_authentication_handler}`
   and `PUT {}` to `_security`.
+
+## Network: BBR (2026-12-26)
+
+The server's TCP congestion control is **BBR** (`/etc/sysctl.d/90-lnq-bbr.conf`,
+`/etc/modules-load.d/lnq-bbr.conf`; also in `ops/cloud-init/chronicle.yml.tmpl`). With Linux's
+default, CUBIC, one download to Steve's home (Comcast, ~48 ms away, 3–6% loss past his gateway)
+ran at 3–6 Mbit/s: a CT took 7 minutes. Measured back to back on the same path, CUBIC 3 Mbit/s
+and BBR ~60 Mbit/s (95 on a longer transfer). BBR only changes how the server sends; clients need
+nothing. To undo: delete those two files and `sudo sysctl -w net.ipv4.tcp_congestion_control=cubic`.
 
 ## Local test stack (no server)
 

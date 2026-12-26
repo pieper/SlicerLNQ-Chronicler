@@ -11,6 +11,7 @@
 #   ops/lnq-auth/deploy.sh accounts    who is on the list and who has set a password
 #   ops/lnq-auth/deploy.sh couch       CouchDB: proxy auth on, _security, validator -> RESTARTS CouchDB
 #   ops/lnq-auth/deploy.sh app         copy web/dist/annotate and the payloads to the server
+#   ops/lnq-auth/deploy.sh payloads    copy only the payloads (meta, model codes, the CT slab files: ~9 GB the first time)
 #   ops/lnq-auth/deploy.sh caddy       install ops/lnq-auth/Caddyfile (old one kept), validate, reload
 #   ops/lnq-auth/deploy.sh verify      anonymous checks against production (nothing written)
 #   ops/lnq-auth/deploy.sh rollback-caddy   put the previous Caddyfile back
@@ -237,9 +238,14 @@ PY
   remote 'sudo mkdir -p /srv/lnq-annotate && sudo chown -R '"$SSH_USER"' /srv/lnq-annotate'
   rsync -a --delete -e "$RSYNC_SSH" "$WEB/dist/annotate/" "$SSH_USER@$FLOATING_IP:/srv/lnq-annotate/"
   remote 'sudo chown -R root:root /srv/lnq-annotate && sudo chmod -R a+rX,go-w /srv/lnq-annotate && cat /srv/lnq-annotate/app/version.json'
+  payloads
+}
+
+payloads() {
   say "payloads -> /media/share/LNQ-data/web-payloads (only the built per-case files)"
-  remote 'sudo mkdir -p /media/share/LNQ-data/web-payloads && sudo chown '"$SSH_USER"' /media/share/LNQ-data/web-payloads'
-  rsync -a --info=stats1 -e "$RSYNC_SSH" --include='*/' --include='*.nrrd' --include='*.json' --exclude='*' \
+  remote 'sudo mkdir -p /media/share/LNQ-data/web-payloads && sudo chown -R '"$SSH_USER"' /media/share/LNQ-data/web-payloads'
+  # *.bin: the CT as slabs (SlicerLNQ web/worker/ct_slabs.py); the app falls back to the CT NRRD without them
+  rsync -a --info=stats1 -e "$RSYNC_SSH" --include='*/' --include='*.nrrd' --include='*.json' --include='*.bin' --exclude='*' \
     "$PAYLOADS/ct_lymph_nodes" "$SSH_USER@$FLOATING_IP:/media/share/LNQ-data/web-payloads/"
   remote 'sudo chown -R root:root /media/share/LNQ-data/web-payloads && sudo chmod -R a+rX,go-w /media/share/LNQ-data/web-payloads && du -sh /media/share/LNQ-data/web-payloads'
 }
@@ -276,6 +282,7 @@ case "${1:-}" in
   users) users ;;
   couch) couch ;;
   app) app ;;
+  payloads) payloads ;;
   caddy) caddy ;;
   verify) verify ;;
   invite) invite "${2:-}" ;;

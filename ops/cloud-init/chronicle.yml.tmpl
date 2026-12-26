@@ -59,7 +59,21 @@ write_files:
       [Install]
       WantedBy=multi-user.target
 
+  # BBR congestion control: CUBIC held downloads to ~3-6 Mbit/s on a lossy client path; BBR gave
+  # 60-95 Mbit/s on the same path (2026-12-26, measured back to back).
+  - path: /etc/modules-load.d/lnq-bbr.conf
+    permissions: "0644"
+    content: |
+      tcp_bbr
+
+  - path: /etc/sysctl.d/90-lnq-bbr.conf
+    permissions: "0644"
+    content: |
+      net.ipv4.tcp_congestion_control = bbr
+
 runcmd:
+  # --- BBR now (the files above make it stick across reboots) ---------
+  - modprobe tcp_bbr && sysctl -p /etc/sysctl.d/90-lnq-bbr.conf
   # --- CouchDB from Apache repo --------------------------------------
   - install -d -m 0755 /etc/apt/keyrings
   - curl -fsSL https://couchdb.apache.org/repo/keys.asc | gpg --dearmor -o /etc/apt/keyrings/couchdb-archive-keyring.gpg
