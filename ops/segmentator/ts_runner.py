@@ -21,8 +21,9 @@ structures. Version 1, to be tuned against the flag report:
   mediastinal     trunk_cavities' mediastinum, dilated 5 mm
   abdominopelvic  its abdominal and pelvic cavities, dilated 5 mm
   inguinal        within 50 mm of a femur, no higher than 30 mm above the femoral heads, not abdominopelvic
-  axillary        within 60 mm of a humerus or scapula, outside the chest cavity (lungs + 10 mm,
-                  mediastinum), not one of the above
+  axillary        within 60 mm of a humerus or scapula, outside the chest (lungs + 10 mm, the thoracic
+                  cavity, the pericardium, the mediastinum), not one of the above
+  (trunk_cavities' labels: abdominal_cavity, which takes in the pelvis, thoracic_cavity, pericardium, mediastinum)
   (first match wins in that order; inside the body only)
 
   ts_runner.py QUEUE_FILE            (one case id per line, processed in order)
@@ -147,6 +148,8 @@ def regions(ct, labs, names):
         chest = dil(m("total", "lung_"), 10)
         if chest is None: chest = np.zeros(shape, bool)
         if med is not None: chest |= med
+        tc = m("trunk_cavities", "thoracic_cavity", "pericardium")
+        if tc is not None: chest |= tc
         ax = (darm <= 60) & body & ~chest
         R[(R == 0) & ax] = 1; used["axillary"] = int((R == 1).sum())
     out = sitk.GetImageFromArray(R); out.CopyInformation(ref)
