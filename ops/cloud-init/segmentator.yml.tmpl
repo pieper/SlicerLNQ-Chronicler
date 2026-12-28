@@ -1,0 +1,68 @@
+#cloud-config
+# LNQ segmentator: one Js2 GPU box running TotalSegmentator over the LNQ Annotate cases
+# (bin/segmentator.sh). First boot: packages, the LNQ-data share, the NVIDIA driver, a venv with
+# TotalSegmentator and its weights, then a reboot to load the driver. bin/segmentator.sh deploy
+# then copies the runner (ops/segmentator/ts_runner.py) and its queue, and starts the unit.
+# Native Python and systemd, no containers. Public data only.
+#
+# Templated (envsubst in bin/segmentator.sh): ${MANILA_SHARE_NAME} ${MANILA_SHARE_PATH}
+#   ${MANILA_ACCESS_RULE_NAME} ${MANILA_ACCESS_RULE_KEY} ${MOUNT_POINT} ${TS_VERSION}
+package_update: true
+package_upgrade: false
+packages:
+  - ca-certificates
+  - curl
+  - python3-venv
+  - python3-pip
+  - python3-dev
+  - build-essential
+  - ceph-common
+  - jq
+  - rsync
+write_files:
+  - path: /opt/lnq/mount-share.sh
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -e
+      mountpoint -q "${MOUNT_POINT}" && exit 0
+      mkdir -p "${MOUNT_POINT}"
+      curl -fsSL https://jetstream2.exosphere.app/exosphere/assets/scripts/mount_ceph.py \
+        | python3 - mount \
+          --access-rule-name="${MANILA_ACCESS_RULE_NAME}" \
+          --access-rule-key="${MANILA_ACCESS_RULE_KEY}" \
+          --share-path="${MANILA_SHARE_PATH}" \
+          --share-name="${MANILA_SHARE_NAME}"
+  # unattended upgrades must not restart the long-running unit (needrestart; 2026-11-28 lesson)
+  - path: /etc/needrestart/conf.d/lnq-segmentator.conf
+    permissions: "0644"
+    content: |
+      $nrconf{override_rc}{qr(^lnq-)} = 0;
+  - path: /opt/lnq/setup.sh
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      exec >>/var/log/lnq-setup.log 2>&1
+      echo "== setup $(date -u +%FT%TZ)"
+      /opt/lnq/mount-share.sh
+      install -d -m 0755 /etc/apt/keyrings /opt/lnq/work /opt/lnq/segmentator
+      curl -fsSL https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb -o /tmp/cuda-keyring.deb
+      dpkg -i /tmp/cuda-keyring.deb
+      apt-get update
+      DEBIAN_FRONTEND=noninteractive apt-get install -y cuda-drivers
+      python3 -m venv /opt/lnq/tsenv
+      /opt/lnq/tsenv/bin/pip install --quiet --upgrade pip wheel
+      /opt/lnq/tsenv/bin/pip install --quiet --extra-index-url https://download.pytorch.org/whl/cu126 torch
+      /opt/lnq/tsenv/bin/pip install --quiet "TotalSegmentator==${TS_VERSION}"
+      for t in total body trunk_cavities; do /opt/lnq/tsenv/bin/totalseg_download_weights -t "$t" || echo "weights for $t: failed"; done
+      /opt/lnq/tsenv/bin/python -c 'import totalsegmentator, torch; print("TotalSegmentator ok, torch", torch.__version__)'
+      touch /opt/lnq/setup-done
+      echo "== setup done $(date -u +%FT%TZ)"
+runcmd:
+  - [bash, -c, "/opt/lnq/setup.sh || touch /opt/lnq/setup-failed"]
+power_state:
+  mode: reboot
+  message: "LNQ segmentator first-boot setup finished; rebooting to load the NVIDIA driver."
+  timeout: 30
+  condition: True
