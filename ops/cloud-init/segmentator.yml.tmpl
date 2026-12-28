@@ -55,7 +55,7 @@ write_files:
       /opt/lnq/tsenv/bin/pip install --quiet --upgrade pip wheel
       /opt/lnq/tsenv/bin/pip install --quiet --extra-index-url https://download.pytorch.org/whl/cu126 torch
       /opt/lnq/tsenv/bin/pip install --quiet "TotalSegmentator==${TS_VERSION}"
-      for t in total body trunk_cavities; do /opt/lnq/tsenv/bin/totalseg_download_weights -t "$t" || echo "weights for $t: failed"; done
+      for t in total body trunk_cavities abdominal_muscles breasts pleural_pericard_effusion; do /opt/lnq/tsenv/bin/totalseg_download_weights -t "$t" || echo "weights for $t: failed"; done
       /opt/lnq/tsenv/bin/python -c 'import totalsegmentator, torch; print("TotalSegmentator ok, torch", torch.__version__)'
       touch /opt/lnq/setup-done
       echo "== setup done $(date -u +%FT%TZ)"

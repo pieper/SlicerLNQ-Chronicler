@@ -6,7 +6,9 @@
 #
 #   bin/segmentator.sh create [--flavor g3.xl] [--name lnq-segmentator]
 #   bin/segmentator.sh ready   [name]        wait for first-boot setup + the GPU driver
-#   bin/segmentator.sh deploy  [name] QUEUE  copy the runner and the queue (case ids, one per line); start the unit
+#   bin/segmentator.sh deploy  [name] QUEUE [SUFFIX]  copy the runner and the queue (case ids, one per line) and
+#                                      (re)start unit lnq-segmentator<SUFFIX> on it (e.g. -b, -c: more runners
+#                                      sharing the cases; the runner locks each case)
 #   bin/segmentator.sh status  [name]        unit state, GPU, progress
 #   bin/segmentator.sh logs    [name]        follow the runner
 #   bin/segmentator.sh ssh     [name] [cmd]
@@ -81,32 +83,32 @@ cmd_ready() {
 }
 
 cmd_deploy() {
-  local name="${1:-$DEFAULT_NAME}" queue="${2:?QUEUE file}"
+  local name="${1:-$DEFAULT_NAME}" queue="${2:?QUEUE file}" sfx="${3:-}"
   ssh_to "$name" 'sudo install -d -m 0755 /opt/lnq/segmentator && sudo chown '"$SSH_USER"' /opt/lnq/segmentator'
-  ssh_to "$name" 'cat > /opt/lnq/segmentator/ts_runner.py' < ops/segmentator/ts_runner.py
-  ssh_to "$name" 'cat > /opt/lnq/segmentator/queue.txt' < "$queue"
-  ssh_to "$name" 'sudo tee /etc/systemd/system/lnq-segmentator.service >/dev/null' <<EOF
+  ssh_to "$name" 'cat > /opt/lnq/segmentator/ts_runner.py.new && mv /opt/lnq/segmentator/ts_runner.py.new /opt/lnq/segmentator/ts_runner.py' < ops/segmentator/ts_runner.py
+  ssh_to "$name" "cat > /opt/lnq/segmentator/queue$sfx.txt" < "$queue"
+  ssh_to "$name" "sudo tee /etc/systemd/system/lnq-segmentator$sfx.service >/dev/null" <<EOF
 [Unit]
-Description=LNQ segmentator (TotalSegmentator $TS_VERSION over the LNQ Annotate cases)
+Description=LNQ segmentator$sfx (TotalSegmentator $TS_VERSION over the LNQ Annotate cases)
 After=network-online.target
 Wants=network-online.target
 [Service]
 Type=simple
 User=root
 ExecStartPre=/opt/lnq/mount-share.sh
-ExecStart=/opt/lnq/tsenv/bin/python /opt/lnq/segmentator/ts_runner.py /opt/lnq/segmentator/queue.txt
+ExecStart=/opt/lnq/tsenv/bin/python /opt/lnq/segmentator/ts_runner.py /opt/lnq/segmentator/queue$sfx.txt
 Restart=on-failure
 RestartSec=60
 [Install]
 WantedBy=multi-user.target
 EOF
-  ssh_to "$name" 'sudo systemctl daemon-reload && sudo systemctl enable --now lnq-segmentator.service && sleep 2 && systemctl is-active lnq-segmentator.service'
+  ssh_to "$name" "sudo systemctl daemon-reload && sudo systemctl enable lnq-segmentator$sfx.service && sudo systemctl restart lnq-segmentator$sfx.service && sleep 2 && systemctl is-active lnq-segmentator$sfx.service"
 }
 
 cmd_status() {
   local name="${1:-$DEFAULT_NAME}"
   "${OS[@]}" server show "$name" -f value -c status -c flavor 2>/dev/null || { echo "$name: no such instance"; return; }
-  ssh_to "$name" "systemctl is-active lnq-segmentator.service; nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader; \
+  ssh_to "$name" "systemctl list-units 'lnq-segmentator*' --all --no-legend; nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader; \
     ls $OUT 2>/dev/null | grep -c LYMPH | sed 's/^/case folders: /'; ls $OUT/*/done.json 2>/dev/null | wc -l | sed 's/^/done: /'; \
     test -e $OUT/ALL-DONE.json && cat $OUT/ALL-DONE.json; tail -3 $OUT/runner.log.jsonl 2>/dev/null"
 }

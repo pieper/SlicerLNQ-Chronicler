@@ -244,8 +244,11 @@ PY
 payloads() {
   say "payloads -> /media/share/LNQ-data/web-payloads (only the built per-case files)"
   remote 'sudo mkdir -p /media/share/LNQ-data/web-payloads && sudo chown -R '"$SSH_USER"' /media/share/LNQ-data/web-payloads'
-  # *.bin: the CT as slabs (SlicerLNQ web/worker/ct_slabs.py); the app falls back to the CT NRRD without them
-  rsync -a --info=stats1 -e "$RSYNC_SSH" --include='*/' --include='*.nrrd' --include='*.json' --include='*.bin' --exclude='*' \
+  # *.bin: the CT as slabs (SlicerLNQ web/worker/ct_slabs.py); the app falls back to the CT NRRD without them.
+  # Never the anatomy (anatomy.json, anat-*.nrrd, anatomy-index.json): ops/segmentator/ts_runner.py publishes it
+  # on the share itself, and the Mac's copies (pull-anatomy) can be older than the share's.
+  rsync -a --info=stats1 -e "$RSYNC_SSH" --exclude='anatomy.json' --exclude='anat-*.nrrd' --exclude='anatomy-index.json' \
+    --include='*/' --include='*.nrrd' --include='*.json' --include='*.bin' --exclude='*' \
     "$PAYLOADS/ct_lymph_nodes" "$SSH_USER@$FLOATING_IP:/media/share/LNQ-data/web-payloads/"
   remote 'sudo chown -R root:root /media/share/LNQ-data/web-payloads && sudo chmod -R a+rX,go-w /media/share/LNQ-data/web-payloads && du -sh /media/share/LNQ-data/web-payloads'
 }
